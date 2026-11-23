@@ -2,6 +2,7 @@
 -- CHRONOS: DATA WAREHOUSE DDL (SILVER LAYER)
 -- Architecture: Medallion Silver Layer (Cleaned Relational & Dimensional Model)
 -- Features: Point-in-Time Temporal Tracking with SCD Type 2
+-- PostgreSQL 16 Compatible
 -- ==============================================================================
 
 -- 1. CUSTOMER DIMENSION (SCD Type 1 / Static Demographics)
@@ -32,15 +33,15 @@ CREATE TABLE IF NOT EXISTS dim_addresses (
 -- 3. CUSTOMER-ADDRESS RELATIONSHIP (SCD Type 2 Temporal Dimension)
 -- The Heart of History Tracking: Binds customers to addresses across time.
 CREATE TABLE IF NOT EXISTS dim_customer_addresses (
-    customer_address_id INTEGER PRIMARY KEY AUTOINCREMENT, -- Surrogate Key (Unique per version)
-    customer_id         VARCHAR(32) NOT NULL,              -- Business Key linking to Customer
-    address_id          VARCHAR(32) NOT NULL,              -- Links to Address master
-    address_type        VARCHAR(32) NOT NULL,              -- 'COMMUNICATION', 'PERMANENT', 'OFFICE'
+    customer_address_id BIGSERIAL PRIMARY KEY,         -- Surrogate Key (Unique per version)
+    customer_id         VARCHAR(32) NOT NULL,          -- Business Key linking to Customer
+    address_id          VARCHAR(32) NOT NULL,          -- Links to Address master
+    address_type        VARCHAR(32) NOT NULL,          -- 'COMMUNICATION', 'PERMANENT', 'OFFICE'
     
     -- Temporal Validity Range (Point-in-Time)
-    valid_from          TIMESTAMP NOT NULL,                -- When this address became effective
-    valid_to            TIMESTAMP,                         -- When it retired (NULL if currently active)
-    is_current          BOOLEAN DEFAULT 1,                 -- 1 (True) for active, 0 (False) for historical
+    valid_from          TIMESTAMP NOT NULL,            -- When this address became effective
+    valid_to            TIMESTAMP,                     -- When it retired (NULL if currently active)
+    is_current          BOOLEAN DEFAULT TRUE,          -- TRUE for active, FALSE for historical
     
     FOREIGN KEY (customer_id) REFERENCES dim_customers(customer_id),
     FOREIGN KEY (address_id) REFERENCES dim_addresses(address_id)

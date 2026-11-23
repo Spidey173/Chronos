@@ -1,6 +1,7 @@
 -- ==============================================================================
 -- CHRONOS: GOLD LAYER ANALYTICS & AUDIT MARTS
 -- Serving views for Regulatory Compliance, Fraud Detection, and Customer 360
+-- PostgreSQL 16 Compatible
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
@@ -8,7 +9,7 @@
 -- Every financial transaction enriched with the customer's exact physical address
 -- at the millisecond the transaction was executed.
 -- ------------------------------------------------------------------------------
-CREATE VIEW IF NOT EXISTS view_point_in_time_transactions AS
+CREATE OR REPLACE VIEW view_point_in_time_transactions AS
 SELECT 
     t.transaction_id,
     t.txn_timestamp,
@@ -43,7 +44,7 @@ JOIN dim_addresses a
 -- Identifies transactions where physical channel (ATM / POS) took place in a city
 -- completely different from the customer's active communication address at that time.
 -- ------------------------------------------------------------------------------
-CREATE VIEW IF NOT EXISTS view_fraud_geo_mismatch_alerts AS
+CREATE OR REPLACE VIEW view_fraud_geo_mismatch_alerts AS
 SELECT 
     pit.transaction_id,
     pit.txn_timestamp,
@@ -66,7 +67,7 @@ FROM view_point_in_time_transactions pit;
 -- 3. CUSTOMER 360 COMPREHENSIVE FINANCIAL MART
 -- Single pane of glass for account balances, KYC standing, active location, and activity.
 -- ------------------------------------------------------------------------------
-CREATE VIEW IF NOT EXISTS view_customer_360_mart AS
+CREATE OR REPLACE VIEW view_customer_360_mart AS
 SELECT 
     c.customer_id,
     c.first_name || ' ' || c.last_name AS full_name,
@@ -83,7 +84,7 @@ FROM dim_customers c
 LEFT JOIN dim_customer_addresses ca 
     ON c.customer_id = ca.customer_id 
    AND ca.address_type = 'COMMUNICATION' 
-   AND ca.is_current = 1
+   AND ca.is_current = TRUE
 LEFT JOIN dim_addresses curr_addr 
     ON ca.address_id = curr_addr.address_id
 LEFT JOIN dim_accounts a 
@@ -91,4 +92,4 @@ LEFT JOIN dim_accounts a
 LEFT JOIN fact_transactions t 
     ON c.customer_id = t.customer_id
 GROUP BY 
-    c.customer_id, full_name, c.email, c.phone, c.kyc_status, current_city, current_state;
+    c.customer_id, full_name, c.email, c.phone, c.kyc_status, curr_addr.city, curr_addr.state;

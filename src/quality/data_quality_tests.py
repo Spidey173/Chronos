@@ -1,29 +1,25 @@
 """
 Chronos - Data Quality & Integrity Test Suite
 Automated validation checks ensuring temporal consistency and data reliability.
-
-Tests:
-1. SCD2 Single-Active Check: No entity should have >1 active record per address_type.
-2. Temporal Window Validity: valid_from must be strictly less than valid_to on retired records.
-3. Referential Integrity: Fact transactions must not contain orphan customers or accounts.
-4. Non-Null Constraints: Critical metrics (amount, timestamp) must have zero NULLs.
+PostgreSQL 16 Compatible.
 """
 
 import os
-import sqlite3
+import sys
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DB_PATH = os.path.join(BASE_DIR, "data", "silver", "banking_warehouse.db")
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
-def get_connection():
-    return sqlite3.connect(DB_PATH)
+from src.db import get_connection
+
 
 def test_single_active_scd2(cursor):
     """TEST 1: Verify each customer has at most ONE active record per address_type."""
     query = """
     SELECT customer_id, address_type, COUNT(*) as active_count
     FROM dim_customer_addresses
-    WHERE is_current = 1
+    WHERE is_current = TRUE
     GROUP BY customer_id, address_type
     HAVING COUNT(*) > 1;
     """
@@ -33,15 +29,18 @@ def test_single_active_scd2(cursor):
     return {
         "name": "SCD Type 2 Single-Active Uniqueness",
         "passed": passed,
-        "details": f"{len(violations)} violating entities found." if not passed else "All entities have at most 1 active record."
+        "details": f"{len(violations)} violating entities found."
+        if not passed
+        else "All entities have at most 1 active record.",
     }
+
 
 def test_temporal_window_validity(cursor):
     """TEST 2: Verify valid_from < valid_to for all closed records."""
     query = """
     SELECT customer_address_id, valid_from, valid_to
     FROM dim_customer_addresses
-    WHERE is_current = 0 AND valid_from >= valid_to;
+    WHERE is_current = FALSE AND valid_from >= valid_to;
     """
     cursor.execute(query)
     violations = cursor.fetchall()
@@ -49,8 +48,11 @@ def test_temporal_window_validity(cursor):
     return {
         "name": "Temporal Validity (valid_from < valid_to)",
         "passed": passed,
-        "details": f"{len(violations)} inverted time ranges found." if not passed else "All retired records have valid chronological windows."
+        "details": f"{len(violations)} inverted time ranges found."
+        if not passed
+        else "All retired records have valid chronological windows.",
     }
+
 
 def test_referential_integrity(cursor):
     """TEST 3: Verify fact_transactions has zero orphan foreign keys."""
@@ -67,8 +69,11 @@ def test_referential_integrity(cursor):
     return {
         "name": "Fact-to-Dimension Referential Integrity",
         "passed": passed,
-        "details": f"{orphan_count} orphan transactions detected." if not passed else "Zero orphan transactions. 100% referential integrity."
+        "details": f"{orphan_count} orphan transactions detected."
+        if not passed
+        else "Zero orphan transactions. 100% referential integrity.",
     }
+
 
 def test_fact_completeness(cursor):
     """TEST 4: Check for missing or corrupted transaction values."""
@@ -83,13 +88,16 @@ def test_fact_completeness(cursor):
     return {
         "name": "Transaction Fact Completeness",
         "passed": passed,
-        "details": f"{bad_count} records with invalid/null values." if not passed else "All transaction values positive and non-null."
+        "details": f"{bad_count} records with invalid/null values."
+        if not passed
+        else "All transaction values positive and non-null.",
     }
 
+
 def run_all_tests():
-    print(f"\n=======================================================")
-    print(f"  Executing Data Quality & Integrity Test Suite")
-    print(f"=======================================================")
+    print("\n=======================================================")
+    print("  Executing Data Quality & Integrity Test Suite")
+    print("=======================================================")
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -98,9 +106,10 @@ def run_all_tests():
         test_single_active_scd2(cursor),
         test_temporal_window_validity(cursor),
         test_referential_integrity(cursor),
-        test_fact_completeness(cursor)
+        test_fact_completeness(cursor),
     ]
 
+    cursor.close()
     conn.close()
 
     all_passed = True
@@ -118,6 +127,7 @@ def run_all_tests():
     else:
         print("\n  [WARNING] Some data quality tests failed. Investigate above logs.\n")
     return all_passed
+
 
 if __name__ == "__main__":
     run_all_tests()

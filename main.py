@@ -1,79 +1,108 @@
 """
 Chronos - End-to-End Pipeline Master Orchestrator
 Executes the full data lifecycle from Bronze ingestion to Gold analytical marts.
+PostgreSQL 16 Compatible.
 
 Usage:
     python3 main.py
 """
 
 import os
-import sys
-import sqlite3
-import subprocess
+
+from src.db import get_connection
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "data", "silver", "banking_warehouse.db")
+
 
 def print_header(title):
     print("\n" + "=" * 70)
     print(f"  {title.upper()}")
     print("=" * 70)
 
+
 def step_0_init_database(clean_start=True):
     print_header("Step 0: Initializing Silver Warehouse DDL")
-    if clean_start and os.path.exists(DB_PATH):
-        os.remove(DB_PATH)
-        print(f"  [+] Reset existing database: {DB_PATH}")
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    if clean_start:
+        # Clean start drops views and tables to start fresh
+        cursor.execute("""
+        DROP VIEW IF EXISTS view_customer_360_mart CASCADE;
+        DROP VIEW IF EXISTS view_fraud_geo_mismatch_alerts CASCADE;
+        DROP VIEW IF EXISTS view_point_in_time_transactions CASCADE;
+        DROP TABLE IF EXISTS fact_transactions CASCADE;
+        DROP TABLE IF EXISTS dim_accounts CASCADE;
+        DROP TABLE IF EXISTS dim_customer_addresses CASCADE;
+        DROP TABLE IF EXISTS dim_addresses CASCADE;
+        DROP TABLE IF EXISTS dim_customers CASCADE;
+        DROP TABLE IF EXISTS stg_raw_transactions CASCADE;
+        DROP TABLE IF EXISTS stg_raw_accounts CASCADE;
+        DROP TABLE IF EXISTS stg_raw_addresses CASCADE;
+        DROP TABLE IF EXISTS stg_raw_customers CASCADE;
+        """)
+        conn.commit()
+        print("  [+] Reset existing PostgreSQL warehouse schema.")
 
     ddl_path = os.path.join(BASE_DIR, "sql", "01_ddl_schema.sql")
     with open(ddl_path, "r", encoding="utf-8") as f:
         ddl_sql = f.read()
 
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.executescript(ddl_sql)
+    cursor.execute(ddl_sql)
     conn.commit()
+    cursor.close()
     conn.close()
-    print("  [+] Fresh database schema initialized successfully.")
+    print("  [+] Fresh database schema initialized successfully in PostgreSQL.")
+
 
 def step_1_generate_mock_data():
     print_header("Step 1: Generating Mock Core Banking Feeds")
     from src.generator.generate_mock_data import generate_batch_1, generate_batch_2
+
     generate_batch_1()
     generate_batch_2()
+
 
 def step_2_ingest_and_transform_batch(batch_name):
     print_header(f"Processing Batch: {batch_name}")
     from src.ingestion.ingest_bronze import ingest_batch
     from src.transforms.scd2_engine import run_pipeline
 
-    print(f"  --> Ingesting raw files into Bronze staging...")
+    print("  --> Ingesting raw files into Bronze staging...")
     ingest_batch(batch_name)
 
-    print(f"  --> Executing Silver Transformation & SCD Type 2 Engine...")
+    print("  --> Executing Silver Transformation & SCD Type 2 Engine...")
     run_pipeline(batch_name)
+
 
 def step_3_apply_gold_views():
     print_header("Step 3: Creating Gold Layer Analytical Views")
-    gold_sql_path = os.path.join(BASE_DIR, "sql", "03_gold_queries.sql")
-    with open(gold_sql_path, "r", encoding="utf-8") as f:
+    gold_views_path = os.path.join(BASE_DIR, "sql", "03_gold_queries.sql")
+    with open(gold_views_path, "r", encoding="utf-8") as f:
         gold_sql = f.read()
 
-    conn = sqlite3.connect(DB_PATH)
-    conn.executescript(gold_sql)
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(gold_sql)
     conn.commit()
+    cursor.close()
     conn.close()
     print("  [+] Gold views registered in data warehouse.")
+
 
 def step_4_export_gold_reports():
     print_header("Step 4: Exporting Business Marts & Audit Reports")
     from src.analytics.generate_gold_reports import run_gold_exports
+
     run_gold_exports()
+
 
 def step_5_run_quality_checks():
     print_header("Step 5: Executing Automated Data Quality Tests")
     from src.quality.data_quality_tests import run_all_tests
+
     return run_all_tests()
+
 
 def main():
     print("\n" + "#" * 70)
@@ -107,6 +136,7 @@ def main():
     else:
         print("   PIPELINE FINISHED WITH QUALITY WARNINGS!")
     print("#" * 70 + "\n")
+
 
 if __name__ == "__main__":
     main()
