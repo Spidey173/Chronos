@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-lint:
+    name: Lint, Test & Smoke Pipeline
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: chronos_warehouse
+          POSTGRES_USER: chronos
+          POSTGRES_PASSWORD: chronos_dev_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: chronos_warehouse
+      POSTGRES_USER: chronos
+      POSTGRES_PASSWORD: chronos_dev_password
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint and format check (Ruff)
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Run Pytest test suite with coverage
+        run: |
+          pytest tests/ --cov=src --cov-report=term-missing
+
+      - name: Smoke test end-to-end pipeline
+        run: |
+          python main.py --reset
+          python src/quality/data_quality_tests.py
+          python src/analytics/generate_gold_reports.py

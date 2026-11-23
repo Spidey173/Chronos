@@ -1,5 +1,6 @@
 # ⏳ Chronos: Point-in-Time Temporal Data Warehouse (SCD Type 2)
 
+[![CI](https://github.com/Spidey173/Chronos/actions/workflows/ci.yml/badge.svg)](https://github.com/Spidey173/Chronos/actions/workflows/ci.yml)
 [![Data-Engineering](https://img.shields.io/badge/Domain-Banking%20Data%20Engineering-blue.svg)](#)
 [![Architecture](https://img.shields.io/badge/Architecture-Medallion%20(Bronze%2FSilver%2FGold)-emerald.svg)](#)
 [![Temporal-SCD](https://img.shields.io/badge/SCD-Type%202%20Historical%20Tracking-orange.svg)](#)
