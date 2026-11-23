@@ -70,6 +70,10 @@ WHERE is_current = TRUE;
 CREATE INDEX IF NOT EXISTS idx_cust_addr_pit 
 ON dim_customer_addresses (customer_id, valid_from, valid_to);
 
+-- Foreign key index on address_id for fast cascading checks & relational joins
+CREATE INDEX IF NOT EXISTS idx_dim_cust_addr_addr_id 
+ON dim_customer_addresses (address_id);
+
 -- 4. ACCOUNT DIMENSION
 -- Financial accounts associated with customers.
 CREATE TABLE IF NOT EXISTS dim_accounts (

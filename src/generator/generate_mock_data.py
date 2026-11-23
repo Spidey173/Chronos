@@ -1,18 +1,70 @@
 """
-Chronos - Core Banking Mock Data Generator
+Chronos - Core Banking Mock Data Generator & High-Volume Synthetic Synthesizer.
 Simulates daily extract feeds landed in the Bronze Layer.
 
-Generates two chronological batches:
-- Batch 1 (2024-01-01): Initial customer onboarding, original addresses, accounts, and early transactions.
-- Batch 2 (2026-05-11): Real-world state changes (Customer C101 moves from Udupi to Bangalore,
-  KYC updates, and new transactions in both cities).
+Supports:
+1. Standard Demo Batches:
+   - Batch 1 (2024-01-01): Baseline state (C101 in Udupi, C102 in Mumbai, C103 in Delhi)
+   - Batch 2 (2026-05-11): Relocation & State Change (C101 moves to Bangalore, C102 KYC verified)
+2. Scaled Synthetic Dataset Generation:
+   - Configurable customer volumes (default ~100k customers)
+   - Configurable transaction volumes (default 1M transactions)
+   - Multi-batch progression with realistic relocation and fraud anomaly rates.
 """
 
+import argparse
 import csv
 import os
+import random
+from datetime import datetime, timedelta
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BRONZE_DIR = os.path.join(BASE_DIR, "data", "bronze")
+
+CITIES = [
+    ("Udupi", "Karnataka", "576101"),
+    ("Bangalore", "Karnataka", "560001"),
+    ("Mumbai", "Maharashtra", "400001"),
+    ("Delhi", "Delhi", "110001"),
+    ("Kolkata", "West Bengal", "700001"),
+    ("Chennai", "Tamil Nadu", "600001"),
+    ("Hyderabad", "Telangana", "500001"),
+    ("Pune", "Maharashtra", "411001"),
+]
+
+FIRST_NAMES = [
+    "Aarav",
+    "Vivaan",
+    "Aditya",
+    "Vihaan",
+    "Arjun",
+    "Pruthvi",
+    "Ananya",
+    "Diya",
+    "Isha",
+    "Riya",
+    "Pooja",
+    "Rahul",
+    "Sneha",
+    "Vikram",
+    "Rohan",
+]
+LAST_NAMES = [
+    "Kumar",
+    "Sharma",
+    "Rao",
+    "Patel",
+    "Reddy",
+    "Nair",
+    "Verma",
+    "Mehta",
+    "Iyer",
+    "Joshi",
+    "Das",
+    "Singh",
+]
+TXN_TYPES = ["DEPOSIT", "WITHDRAWAL", "TRANSFER", "POS_PURCHASE"]
+CHANNELS = ["ATM", "UPI", "NET_BANKING", "CARD", "BRANCH"]
 
 
 def ensure_dir(path):
@@ -32,7 +84,6 @@ def generate_batch_1():
     ensure_dir(batch_dir)
     print("\n--- Generating Batch 1: Initial State (2024-01-01) ---")
 
-    # 1. Customers
     customers = [
         {
             "customer_id": "C101",
@@ -80,7 +131,6 @@ def generate_batch_1():
         customers,
     )
 
-    # 2. Addresses (Notice: C101 lives in Udupi in 2024)
     addresses = [
         {
             "address_id": "A001",
@@ -143,7 +193,6 @@ def generate_batch_1():
         addresses,
     )
 
-    # 3. Accounts
     accounts = [
         {
             "account_id": "ACC1001",
@@ -183,7 +232,6 @@ def generate_batch_1():
         accounts,
     )
 
-    # 4. Transactions in 2024 (Notice: C101 legitimately transacting in Udupi)
     transactions = [
         {
             "transaction_id": "TXN20240215001",
@@ -241,7 +289,6 @@ def generate_batch_2():
     ensure_dir(batch_dir)
     print("\n--- Generating Batch 2: Updates & Relocation (2026-05-11) ---")
 
-    # 1. Customer updates (C102 gets KYC verified)
     customer_updates = [
         {
             "customer_id": "C102",
@@ -250,7 +297,7 @@ def generate_batch_2():
             "email": "ananya.rao@apexbank.in",
             "phone": "+91-9845012345",
             "date_of_birth": "1995-03-22",
-            "kyc_status": "VERIFIED",  # Status changed from PENDING to VERIFIED
+            "kyc_status": "VERIFIED",
             "feed_timestamp": "2026-05-11 11:00:00",
         }
     ]
@@ -269,8 +316,6 @@ def generate_batch_2():
         customer_updates,
     )
 
-    # 2. Address updates: C101 moves communication address to Bangalore!
-    # Permanent address remains in Udupi!
     address_updates = [
         {
             "address_id": "A002",
@@ -300,10 +345,6 @@ def generate_batch_2():
         address_updates,
     )
 
-    # 3. Subsequent Transactions:
-    # Notice:
-    # 1) C101 transacts in Bangalore (matches new communication address)
-    # 2) Suspicious anomaly: C101 has an ATM withdrawal in Kolkata while active in Bangalore
     new_transactions = [
         {
             "transaction_id": "TXN20260515001",
@@ -323,7 +364,7 @@ def generate_batch_2():
             "txn_type": "WITHDRAWAL",
             "amount": "80000.00",
             "currency": "INR",
-            "merchant_city": "Kolkata",  # GEO MISMATCH (Fraud Alert Candidate!)
+            "merchant_city": "Kolkata",
             "channel": "ATM",
             "txn_timestamp": "2026-05-20 22:45:00",
         },
@@ -345,7 +386,330 @@ def generate_batch_2():
     )
 
 
+def generate_synthetic_workload(
+    num_customers: int = 100_000,
+    num_transactions: int = 1_000_000,
+    num_batches: int = 5,
+    relocation_rate: float = 0.08,
+    output_dir: str | None = None,
+    seed: int = 42,
+):
+    """
+    Generates a full synthetic banking workload spanning multiple chronological batches.
+    Produces realistic customer demographics, accounts, SCD2 address transitions, and transactions.
+    """
+    random.seed(seed)
+    target_base = output_dir or os.path.join(BRONZE_DIR, "synthetic")
+    ensure_dir(target_base)
+
+    print("\n======================================================================")
+    print("  Generating Scaled Banking Workload")
+    print(
+        f"  Customers: {num_customers:,} | Transactions: {num_transactions:,} | Batches: {num_batches}"
+    )
+    print(f"  Target Directory: {target_base}")
+    print("======================================================================")
+
+    # Pre-generate unique address catalog
+    address_catalog = []
+    for i in range(1, max(1000, int(num_customers * 0.4))):
+        city, state, pin = random.choice(CITIES)
+        address_catalog.append(
+            {
+                "address_id": f"ADDR_{i:06d}",
+                "address_line_1": f"{random.randint(1, 999)} Sector {random.randint(1, 30)}, Block {chr(65 + (i % 26))}",
+                "city": city,
+                "state": state,
+                "pincode": pin,
+                "country": "India",
+            }
+        )
+
+    start_date = datetime(2024, 1, 1)
+    batch_interval_days = 90
+
+    # Master state structures
+    customer_state = {}
+    account_ids = []
+
+    # 1. Base batch (Batch 0: Initial state)
+    batch_0_name = f"batch_{start_date.strftime('%Y_%m_%d')}"
+    batch_0_dir = os.path.join(target_base, batch_0_name)
+    ensure_dir(batch_0_dir)
+
+    base_customers = []
+    base_addresses = []
+    base_accounts = []
+
+    for i in range(1, num_customers + 1):
+        c_id = f"C{i:06d}"
+        fn = random.choice(FIRST_NAMES)
+        ln = random.choice(LAST_NAMES)
+        email = f"{fn.lower()}.{ln.lower()}{i}@bank.in"
+        phone = f"+91-98{random.randint(10000000, 99999999)}"
+        dob = (
+            f"{random.randint(1965, 2003)}-{random.randint(1, 12):02d}-{random.randint(1, 28):02d}"
+        )
+        kyc = "VERIFIED" if random.random() > 0.15 else "PENDING"
+        ts_str = start_date.strftime("%Y-%m-%d %H:%M:%S")
+
+        base_customers.append(
+            {
+                "customer_id": c_id,
+                "first_name": fn,
+                "last_name": ln,
+                "email": email,
+                "phone": phone,
+                "date_of_birth": dob,
+                "kyc_status": kyc,
+                "feed_timestamp": ts_str,
+            }
+        )
+
+        # Communication address
+        addr = random.choice(address_catalog)
+        customer_state[c_id] = {
+            "comm_addr_id": addr["address_id"],
+            "city": addr["city"],
+            "kyc": kyc,
+        }
+
+        base_addresses.append(
+            {
+                "address_id": addr["address_id"],
+                "customer_id": c_id,
+                "address_type": "COMMUNICATION",
+                "address_line_1": addr["address_line_1"],
+                "city": addr["city"],
+                "state": addr["state"],
+                "pincode": addr["pincode"],
+                "country": "India",
+                "effective_date": ts_str,
+            }
+        )
+
+        # Account creation
+        acc_id = f"ACC{i:06d}"
+        account_ids.append((acc_id, c_id))
+        base_accounts.append(
+            {
+                "account_id": acc_id,
+                "customer_id": c_id,
+                "account_type": "SAVINGS" if i % 3 != 0 else "CURRENT",
+                "account_status": "ACTIVE",
+                "opened_date": start_date.strftime("%Y-%m-%d"),
+                "branch_code": f"{addr['city'][:3].upper()}-BR01",
+            }
+        )
+
+    write_csv(
+        os.path.join(batch_0_dir, "raw_customers.csv"),
+        [
+            "customer_id",
+            "first_name",
+            "last_name",
+            "email",
+            "phone",
+            "date_of_birth",
+            "kyc_status",
+            "feed_timestamp",
+        ],
+        base_customers,
+    )
+    write_csv(
+        os.path.join(batch_0_dir, "raw_addresses.csv"),
+        [
+            "address_id",
+            "customer_id",
+            "address_type",
+            "address_line_1",
+            "city",
+            "state",
+            "pincode",
+            "country",
+            "effective_date",
+        ],
+        base_addresses,
+    )
+    write_csv(
+        os.path.join(batch_0_dir, "raw_accounts.csv"),
+        [
+            "account_id",
+            "customer_id",
+            "account_type",
+            "account_status",
+            "opened_date",
+            "branch_code",
+        ],
+        base_accounts,
+    )
+
+    # Distribute transactions across batches
+    txns_per_batch = num_transactions // num_batches
+    txn_id_counter = 1
+
+    # Base batch transactions
+    base_txns = []
+    for _ in range(txns_per_batch):
+        acc_id, c_id = random.choice(account_ids)
+        c_info = customer_state[c_id]
+        # 95% legitimate city, 5% geo-mismatch for anomaly detection
+        txn_city = c_info["city"] if random.random() > 0.05 else random.choice(CITIES)[0]
+        ttype = random.choice(TXN_TYPES)
+        amt = f"{random.uniform(100.0, 50000.0):.2f}"
+        chan = random.choice(CHANNELS)
+        ts = start_date + timedelta(seconds=random.randint(0, batch_interval_days * 86400))
+
+        base_txns.append(
+            {
+                "transaction_id": f"TXN_{txn_id_counter:08d}",
+                "account_id": acc_id,
+                "customer_id": c_id,
+                "txn_type": ttype,
+                "amount": amt,
+                "currency": "INR",
+                "merchant_city": txn_city,
+                "channel": chan,
+                "txn_timestamp": ts.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        )
+        txn_id_counter += 1
+
+    write_csv(
+        os.path.join(batch_0_dir, "raw_transactions.csv"),
+        [
+            "transaction_id",
+            "account_id",
+            "customer_id",
+            "txn_type",
+            "amount",
+            "currency",
+            "merchant_city",
+            "channel",
+            "txn_timestamp",
+        ],
+        base_txns,
+    )
+
+    # 2. Subsequent batches (Incremental changes & relocations)
+    for b_idx in range(1, num_batches):
+        cur_batch_date = start_date + timedelta(days=b_idx * batch_interval_days)
+        b_name = f"batch_{cur_batch_date.strftime('%Y_%m_%d')}"
+        b_dir = os.path.join(target_base, b_name)
+        ensure_dir(b_dir)
+
+        # Subset of customers relocate
+        num_relocating = int(num_customers * relocation_rate)
+        relocating_cids = random.sample(list(customer_state.keys()), num_relocating)
+
+        b_addresses = []
+        for c_id in relocating_cids:
+            new_addr = random.choice(address_catalog)
+            while new_addr["address_id"] == customer_state[c_id]["comm_addr_id"]:
+                new_addr = random.choice(address_catalog)
+
+            customer_state[c_id]["comm_addr_id"] = new_addr["address_id"]
+            customer_state[c_id]["city"] = new_addr["city"]
+
+            b_addresses.append(
+                {
+                    "address_id": new_addr["address_id"],
+                    "customer_id": c_id,
+                    "address_type": "COMMUNICATION",
+                    "address_line_1": new_addr["address_line_1"],
+                    "city": new_addr["city"],
+                    "state": new_addr["state"],
+                    "pincode": new_addr["pincode"],
+                    "country": "India",
+                    "effective_date": cur_batch_date.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            )
+
+        write_csv(
+            os.path.join(b_dir, "raw_addresses.csv"),
+            [
+                "address_id",
+                "customer_id",
+                "address_type",
+                "address_line_1",
+                "city",
+                "state",
+                "pincode",
+                "country",
+                "effective_date",
+            ],
+            b_addresses,
+        )
+
+        # Incremental transactions
+        b_txns = []
+        for _ in range(txns_per_batch):
+            acc_id, c_id = random.choice(account_ids)
+            c_info = customer_state[c_id]
+            txn_city = c_info["city"] if random.random() > 0.05 else random.choice(CITIES)[0]
+            ttype = random.choice(TXN_TYPES)
+            amt = f"{random.uniform(100.0, 50000.0):.2f}"
+            chan = random.choice(CHANNELS)
+            ts = cur_batch_date + timedelta(seconds=random.randint(0, batch_interval_days * 86400))
+
+            b_txns.append(
+                {
+                    "transaction_id": f"TXN_{txn_id_counter:08d}",
+                    "account_id": acc_id,
+                    "customer_id": c_id,
+                    "txn_type": ttype,
+                    "amount": amt,
+                    "currency": "INR",
+                    "merchant_city": txn_city,
+                    "channel": chan,
+                    "txn_timestamp": ts.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            )
+            txn_id_counter += 1
+
+        write_csv(
+            os.path.join(b_dir, "raw_transactions.csv"),
+            [
+                "transaction_id",
+                "account_id",
+                "customer_id",
+                "txn_type",
+                "amount",
+                "currency",
+                "merchant_city",
+                "channel",
+                "txn_timestamp",
+            ],
+            b_txns,
+        )
+
+    print(
+        f"\n[SUCCESS] Generated {num_batches} batches with total {txn_id_counter - 1:,} transactions in {target_base}.\n"
+    )
+
+
 if __name__ == "__main__":
-    generate_batch_1()
-    generate_batch_2()
-    print("\n[SUCCESS] Mock core banking extract feeds generated in data/bronze/.")
+    parser = argparse.ArgumentParser(description="Chronos Core Banking Data Feeds Generator")
+    parser.add_argument("--demo", action="store_true", help="Generate default small demo batches")
+    parser.add_argument(
+        "--customers", type=int, default=100_000, help="Number of synthetic customers"
+    )
+    parser.add_argument(
+        "--transactions", type=int, default=1_000_000, help="Number of synthetic transactions"
+    )
+    parser.add_argument("--batches", type=int, default=5, help="Number of chronological batches")
+    parser.add_argument(
+        "--relocation-rate", type=float, default=0.08, help="Relocation fraction per batch"
+    )
+    args = parser.parse_args()
+
+    if args.demo:
+        generate_batch_1()
+        generate_batch_2()
+    else:
+        generate_synthetic_workload(
+            num_customers=args.customers,
+            num_transactions=args.transactions,
+            num_batches=args.batches,
+            relocation_rate=args.relocation_rate,
+        )
