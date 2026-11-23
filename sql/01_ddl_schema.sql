@@ -56,11 +56,17 @@ CREATE TABLE IF NOT EXISTS dim_customer_addresses (
     valid_to            TIMESTAMP,                     -- When it retired (NULL if currently active)
     is_current          BOOLEAN DEFAULT TRUE,          -- TRUE for active, FALSE for historical
     
+    CONSTRAINT chk_cust_addr_temporal CHECK (valid_to IS NULL OR valid_from < valid_to),
     FOREIGN KEY (customer_id) REFERENCES dim_customers(customer_id),
     FOREIGN KEY (address_id) REFERENCES dim_addresses(address_id)
 );
 
--- Index for high-speed Point-in-Time joins
+-- Partial Unique Index: Guarantees at most ONE active record per (customer_id, address_type) at DB level
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dim_cust_addr_single_active
+ON dim_customer_addresses (customer_id, address_type)
+WHERE is_current = TRUE;
+
+-- Index for high-speed Point-in-Time temporal joins
 CREATE INDEX IF NOT EXISTS idx_cust_addr_pit 
 ON dim_customer_addresses (customer_id, valid_from, valid_to);
 
