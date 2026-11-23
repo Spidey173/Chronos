@@ -7,9 +7,11 @@ Usage:
     python3 main.py
 """
 
+import argparse
 import os
 
 from src.db import get_connection
+from src.pipeline import process_batch_transactional
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -20,7 +22,7 @@ def print_header(title):
     print("=" * 70)
 
 
-def step_0_init_database(clean_start=True):
+def step_0_init_database(clean_start=False):
     print_header("Step 0: Initializing Silver Warehouse DDL")
     conn = get_connection()
     cursor = conn.cursor()
@@ -36,13 +38,14 @@ def step_0_init_database(clean_start=True):
         DROP TABLE IF EXISTS dim_customer_addresses CASCADE;
         DROP TABLE IF EXISTS dim_addresses CASCADE;
         DROP TABLE IF EXISTS dim_customers CASCADE;
+        DROP TABLE IF EXISTS batch_log CASCADE;
         DROP TABLE IF EXISTS stg_raw_transactions CASCADE;
         DROP TABLE IF EXISTS stg_raw_accounts CASCADE;
         DROP TABLE IF EXISTS stg_raw_addresses CASCADE;
         DROP TABLE IF EXISTS stg_raw_customers CASCADE;
         """)
         conn.commit()
-        print("  [+] Reset existing PostgreSQL warehouse schema.")
+        print("  [+] Clean start requested: reset warehouse schema.")
 
     ddl_path = os.path.join(BASE_DIR, "sql", "01_ddl_schema.sql")
     with open(ddl_path, "r", encoding="utf-8") as f:
@@ -52,7 +55,7 @@ def step_0_init_database(clean_start=True):
     conn.commit()
     cursor.close()
     conn.close()
-    print("  [+] Fresh database schema initialized successfully in PostgreSQL.")
+    print("  [+] Warehouse schema and batch_log audit table initialized.")
 
 
 def step_1_generate_mock_data():
@@ -65,14 +68,7 @@ def step_1_generate_mock_data():
 
 def step_2_ingest_and_transform_batch(batch_name):
     print_header(f"Processing Batch: {batch_name}")
-    from src.ingestion.ingest_bronze import ingest_batch
-    from src.transforms.scd2_engine import run_pipeline
-
-    print("  --> Ingesting raw files into Bronze staging...")
-    ingest_batch(batch_name)
-
-    print("  --> Executing Silver Transformation & SCD Type 2 Engine...")
-    run_pipeline(batch_name)
+    return process_batch_transactional(batch_name)
 
 
 def step_3_apply_gold_views():
@@ -105,20 +101,26 @@ def step_5_run_quality_checks():
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Chronos Data Pipeline Orchestrator")
+    parser.add_argument(
+        "--reset", action="store_true", help="Drop and recreate database schema before running"
+    )
+    args = parser.parse_args()
+
     print("\n" + "#" * 70)
     print("   CHRONOS - END-TO-END DATA PIPELINE EXECUTION")
     print("#" * 70)
 
-    # 1. Reset / Initialize DDL
-    step_0_init_database()
+    # 1. Initialize DDL (safe, non-destructive by default)
+    step_0_init_database(clean_start=args.reset)
 
     # 2. Generate simulated banking feeds
     step_1_generate_mock_data()
 
-    # 3. Process Batch 1 (2024-01-01 Baseline)
+    # 3. Process Batch 1 (2024-01-01 Baseline) - Idempotent
     step_2_ingest_and_transform_batch("batch_2024_01_01")
 
-    # 4. Process Batch 2 (2026-05-11 Relocation & State Change)
+    # 4. Process Batch 2 (2026-05-11 Relocation & State Change) - Idempotent
     step_2_ingest_and_transform_batch("batch_2026_05_11")
 
     # 5. Build Gold Layer Views
@@ -136,6 +138,7 @@ def main():
     else:
         print("   PIPELINE FINISHED WITH QUALITY WARNINGS!")
     print("#" * 70 + "\n")
+    return 0 if tests_passed else 1
 
 
 if __name__ == "__main__":

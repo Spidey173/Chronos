@@ -108,7 +108,7 @@ def ingest_file(cursor, filepath, table_name, batch_name):
     return len(rows)
 
 
-def ingest_batch(batch_name):
+def ingest_batch(batch_name, cursor=None):
     batch_path = os.path.join(BRONZE_DIR, batch_name)
     if not os.path.exists(batch_path):
         print(f"[ERROR] Batch directory not found: {batch_path}")
@@ -118,8 +118,12 @@ def ingest_batch(batch_name):
     print(f"  Ingesting Bronze Batch: {batch_name}")
     print("=======================================================")
 
-    conn = get_connection()
-    cursor = conn.cursor()
+    own_conn = False
+    conn = None
+    if cursor is None:
+        conn = get_connection()
+        cursor = conn.cursor()
+        own_conn = True
 
     init_staging_tables(cursor)
 
@@ -138,9 +142,11 @@ def ingest_batch(batch_name):
             print(f"  [+] Loaded {count} rows into {table_name} from {filename}")
             total_records += count
 
-    conn.commit()
-    cursor.close()
-    conn.close()
+    if own_conn:
+        conn.commit()
+        cursor.close()
+        conn.close()
+
     print(f"  [SUCCESS] Total {total_records} records staged from {batch_name}.\n")
     return total_records
 

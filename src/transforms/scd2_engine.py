@@ -153,13 +153,17 @@ def process_transactions(cursor, batch_name):
     print("  [*] fact_transactions: Appended transactions.")
 
 
-def run_pipeline(batch_name):
+def run_pipeline(batch_name, cursor=None):
     print("\n=======================================================")
     print(f"  Executing Silver Transformation Engine: {batch_name}")
     print("=======================================================")
 
-    conn = get_connection()
-    cursor = conn.cursor()
+    own_conn = False
+    conn = None
+    if cursor is None:
+        conn = get_connection()
+        cursor = conn.cursor()
+        own_conn = True
 
     process_customers(cursor, batch_name)
     process_addresses_master(cursor, batch_name)
@@ -167,10 +171,26 @@ def run_pipeline(batch_name):
     process_accounts(cursor, batch_name)
     process_transactions(cursor, batch_name)
 
-    conn.commit()
-    cursor.close()
-    conn.close()
+    # Count total records in silver tables for this batch
+    cursor.execute(
+        """
+        SELECT 
+            (SELECT COUNT(*) FROM stg_raw_customers WHERE _source_batch = %s) +
+            (SELECT COUNT(*) FROM stg_raw_addresses WHERE _source_batch = %s) +
+            (SELECT COUNT(*) FROM stg_raw_accounts WHERE _source_batch = %s) +
+            (SELECT COUNT(*) FROM stg_raw_transactions WHERE _source_batch = %s);
+    """,
+        (batch_name, batch_name, batch_name, batch_name),
+    )
+    total_transformed = cursor.fetchone()[0]
+
+    if own_conn:
+        conn.commit()
+        cursor.close()
+        conn.close()
+
     print(f"  [SUCCESS] Silver layer updated for {batch_name}.\n")
+    return total_transformed
 
 
 if __name__ == "__main__":

@@ -5,6 +5,19 @@
 -- PostgreSQL 16 Compatible
 -- ==============================================================================
 
+-- 0. BATCH AUDIT & IDEMPOTENCY LOG
+-- Tracks batch ingestion lifecycle, cryptographic checksums, and execution status.
+CREATE TABLE IF NOT EXISTS batch_log (
+    batch_id            VARCHAR(64) PRIMARY KEY,
+    checksum            VARCHAR(64) NOT NULL,
+    status              VARCHAR(20) NOT NULL,        -- 'IN_PROGRESS', 'SUCCESS', 'FAILED'
+    records_staged      INTEGER DEFAULT 0,
+    records_transformed INTEGER DEFAULT 0,
+    loaded_at           TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    completed_at        TIMESTAMP,
+    error_message       TEXT
+);
+
 -- 1. CUSTOMER DIMENSION (SCD Type 1 / Static Demographics)
 -- Stores core customer identity. Immutable or overwritten if typo corrected.
 CREATE TABLE IF NOT EXISTS dim_customers (
