@@ -126,13 +126,14 @@ def process_batch_transactional(batch_name: str) -> dict:
             with get_connection() as fail_conn, fail_conn.cursor() as fail_cur:
                 fail_cur.execute(
                     """
-                    UPDATE batch_log
-                    SET status = 'FAILED',
-                        error_message = %s,
-                        completed_at = CURRENT_TIMESTAMP
-                    WHERE batch_id = %s;
+                    INSERT INTO batch_log (batch_id, checksum, status, error_message, completed_at)
+                    VALUES (%s, %s, 'FAILED', %s, CURRENT_TIMESTAMP)
+                    ON CONFLICT (batch_id) DO UPDATE SET
+                        status = 'FAILED',
+                        error_message = EXCLUDED.error_message,
+                        completed_at = CURRENT_TIMESTAMP;
                     """,
-                    (str(e), batch_name),
+                    (batch_name, checksum, str(e)),
                 )
                 fail_conn.commit()
         except Exception as log_err:  # noqa: BLE001

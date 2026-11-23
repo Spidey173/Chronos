@@ -64,6 +64,8 @@ def process_scd2_addresses(cursor, batch_name):
     6. DB Constraint: Partial unique index guarantees <= 1 active row per (customer_id, address_type).
     """
     # 1. Staging incoming addresses with intra-batch chronological sequencing
+    cursor.execute("DROP TABLE IF EXISTS tmp_filtered_addresses;")
+    cursor.execute("DROP TABLE IF EXISTS tmp_incoming_addresses;")
     cursor.execute(
         """
         CREATE TEMP TABLE tmp_incoming_addresses ON COMMIT DROP AS
@@ -187,6 +189,8 @@ def process_scd2_addresses(cursor, batch_name):
 
     cursor.execute("SELECT COUNT(*) FROM tmp_filtered_addresses;")
     inserted_count = cursor.fetchone()[0]
+    cursor.execute("DROP TABLE IF EXISTS tmp_filtered_addresses;")
+    cursor.execute("DROP TABLE IF EXISTS tmp_incoming_addresses;")
     print(
         f"  [*] dim_customer_addresses (Set-Based SCD2): Processed {inserted_count} address transitions."
     )

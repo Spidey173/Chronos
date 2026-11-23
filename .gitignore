@@ -46,3 +46,9 @@ ENV/
 
 # Scratch files
 scratch/
+
+# Testing & Coverage
+.coverage
+.coverage.*
+.pytest_cache/
+htmlcov/

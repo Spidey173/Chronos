@@ -44,7 +44,8 @@ def prepare_benchmark_staging(conn, batch_name: str, num_rows: int):
         cur.execute("DELETE FROM stg_raw_addresses WHERE _source_batch = %s;", (batch_name,))
 
         # 1. Base customers
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_customers (customer_id, first_name, last_name, email, phone, date_of_birth, kyc_status)
             SELECT 
                 'C' || LPAD(i::text, 7, '0'),
@@ -56,10 +57,13 @@ def prepare_benchmark_staging(conn, batch_name: str, num_rows: int):
                 'VERIFIED'
             FROM generate_series(1, %s) AS i
             ON CONFLICT (customer_id) DO NOTHING;
-        """, (num_rows,))
+        """,
+            (num_rows,),
+        )
 
         # 2. Base initial addresses (valid from 2024-01-01)
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_addresses (address_id, address_line_1, city, state, pincode, country)
             SELECT 
                 'ADDR_' || LPAD(i::text, 8, '0'),
@@ -70,9 +74,12 @@ def prepare_benchmark_staging(conn, batch_name: str, num_rows: int):
                 'India'
             FROM generate_series(1, %s) AS i
             ON CONFLICT (address_id) DO NOTHING;
-        """, (num_rows,))
+        """,
+            (num_rows,),
+        )
 
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_customer_addresses (customer_id, address_id, address_type, valid_from, valid_to, is_current)
             SELECT 
                 'C' || LPAD(i::text, 7, '0'),
@@ -82,10 +89,13 @@ def prepare_benchmark_staging(conn, batch_name: str, num_rows: int):
                 NULL,
                 TRUE
             FROM generate_series(1, %s) AS i;
-        """, (num_rows,))
+        """,
+            (num_rows,),
+        )
 
         # 3. New relocated address catalog entries
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_addresses (address_id, address_line_1, city, state, pincode, country)
             SELECT 
                 'ADDR_' || LPAD((i + 10000000)::text, 8, '0'),
@@ -96,10 +106,13 @@ def prepare_benchmark_staging(conn, batch_name: str, num_rows: int):
                 'India'
             FROM generate_series(1, %s) AS i
             ON CONFLICT (address_id) DO NOTHING;
-        """, (num_rows,))
+        """,
+            (num_rows,),
+        )
 
         # 4. Stage incoming 2026-05-11 batch transitions
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO stg_raw_addresses (
                 address_id, customer_id, address_type, address_line_1, city, state, pincode, country, effective_date, _source_batch
             )
@@ -115,7 +128,9 @@ def prepare_benchmark_staging(conn, batch_name: str, num_rows: int):
                 '2026-05-11 00:00:00',
                 %s
             FROM generate_series(1, %s) AS i;
-        """, (batch_name, num_rows))
+        """,
+            (batch_name, num_rows),
+        )
     conn.commit()
 
 
@@ -211,7 +226,9 @@ def benchmark_point_in_time_join(num_transactions: int = 100_000):
     pit_results = {}
     with get_connection() as conn, conn.cursor() as cur:
         # Reset and clean seed data for isolated PIT benchmark
-        cur.execute("TRUNCATE TABLE fact_transactions, dim_accounts, dim_customer_addresses, dim_addresses, dim_customers CASCADE;")
+        cur.execute(
+            "TRUNCATE TABLE fact_transactions, dim_accounts, dim_customer_addresses, dim_addresses, dim_customers CASCADE;"
+        )
         conn.commit()
 
         # Seed test data for PIT join
