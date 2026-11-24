@@ -176,7 +176,9 @@ def benchmark_scd2_scale(scale: int, max_row_by_row_limit: int = 100_000):
         results["speedup"] = round(measured_1m["seconds"] / set_duration, 1)
         results["is_projected"] = False
         results["row_by_row_note"] = f"Measured empirical run ({measured_1m['seconds']:.2f}s)"
-        print(f"  [ROW-BY-ROW] 1M measured empirical run: {measured_1m['seconds']:.2f}s ({measured_1m['throughput']:,.1f} rows/sec)")
+        print(
+            f"  [ROW-BY-ROW] 1M measured empirical run: {measured_1m['seconds']:.2f}s ({measured_1m['throughput']:,.1f} rows/sec)"
+        )
         print(f"  --> Set-based is {results['speedup']}x faster than row-by-row baseline.")
     elif scale <= max_row_by_row_limit:
         with get_connection() as conn:
@@ -242,11 +244,14 @@ def benchmark_point_in_time_join():
 
     with get_connection() as conn, conn.cursor() as cur:
         # Reset and clean seed data
-        cur.execute("TRUNCATE TABLE fact_transactions, dim_accounts, dim_customer_addresses, dim_addresses, dim_customers CASCADE;")
+        cur.execute(
+            "TRUNCATE TABLE fact_transactions, dim_accounts, dim_customer_addresses, dim_addresses, dim_customers CASCADE;"
+        )
         conn.commit()
 
         print(f"Seeding {num_customers:,} customers...")
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_customers (customer_id, first_name, last_name, email, phone, date_of_birth)
             SELECT 
                 'C' || LPAD(i::text, 7, '0'),
@@ -256,10 +261,13 @@ def benchmark_point_in_time_join():
                 '+91-9876543210',
                 '1990-01-01'
             FROM generate_series(1, %s) AS i;
-        """, (num_customers,))
+        """,
+            (num_customers,),
+        )
 
         print("Seeding 400,000 address catalog entries...")
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_addresses (address_id, address_line_1, city, state, pincode)
             SELECT 
                 'A_' || LPAD(i::text, 8, '0'),
@@ -274,44 +282,62 @@ def benchmark_point_in_time_join():
                 'State_' || MOD(i, 10),
                 LPAD((560000 + MOD(i, 1000))::text, 6, '0')
             FROM generate_series(1, %s * 4) AS i;
-        """, (num_customers,))
+        """,
+            (num_customers,),
+        )
 
         print("Seeding 4 address versions per customer (400,000 rows in dim_customer_addresses)...")
         # Version 1 (2020-2022)
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_customer_addresses (customer_id, address_id, address_type, valid_from, valid_to, is_current)
             SELECT 'C' || LPAD(i::text, 7, '0'), 'A_' || LPAD(i::text, 8, '0'), 'COMMUNICATION', '2020-01-01 00:00:00'::timestamp, '2022-01-01 00:00:00'::timestamp, FALSE
             FROM generate_series(1, %s) AS i;
-        """, (num_customers,))
+        """,
+            (num_customers,),
+        )
         # Version 2 (2022-2024)
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_customer_addresses (customer_id, address_id, address_type, valid_from, valid_to, is_current)
             SELECT 'C' || LPAD(i::text, 7, '0'), 'A_' || LPAD((i + 100000)::text, 8, '0'), 'COMMUNICATION', '2022-01-01 00:00:00'::timestamp, '2024-01-01 00:00:00'::timestamp, FALSE
             FROM generate_series(1, %s) AS i;
-        """, (num_customers,))
+        """,
+            (num_customers,),
+        )
         # Version 3 (2024-2025)
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_customer_addresses (customer_id, address_id, address_type, valid_from, valid_to, is_current)
             SELECT 'C' || LPAD(i::text, 7, '0'), 'A_' || LPAD((i + 200000)::text, 8, '0'), 'COMMUNICATION', '2024-01-01 00:00:00'::timestamp, '2025-06-01 00:00:00'::timestamp, FALSE
             FROM generate_series(1, %s) AS i;
-        """, (num_customers,))
+        """,
+            (num_customers,),
+        )
         # Version 4 (2025-present, current active)
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_customer_addresses (customer_id, address_id, address_type, valid_from, valid_to, is_current)
             SELECT 'C' || LPAD(i::text, 7, '0'), 'A_' || LPAD((i + 300000)::text, 8, '0'), 'COMMUNICATION', '2025-06-01 00:00:00'::timestamp, NULL, TRUE
             FROM generate_series(1, %s) AS i;
-        """, (num_customers,))
+        """,
+            (num_customers,),
+        )
 
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO dim_accounts (account_id, customer_id, account_type, opened_date, branch_code)
             SELECT 'ACC_' || LPAD(i::text, 7, '0'), 'C' || LPAD(i::text, 7, '0'), 'SAVINGS', '2020-01-01', 'BLR-01'
             FROM generate_series(1, %s) AS i;
-        """, (num_customers,))
+        """,
+            (num_customers,),
+        )
         conn.commit()
 
         # Seed 100k transactions
         print("Seeding 100,000 transactions...")
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO fact_transactions (transaction_id, account_id, customer_id, txn_type, amount, channel, txn_timestamp)
             SELECT 
                 'TXN_' || LPAD(i::text, 8, '0'),
@@ -322,11 +348,17 @@ def benchmark_point_in_time_join():
                 'UPI',
                 '2020-01-01 00:00:00'::timestamp + (MOD(i * 187, 180000000) || ' seconds')::interval
             FROM generate_series(1, 100000) AS i;
-        """, (num_customers, num_customers))
+        """,
+            (num_customers, num_customers),
+        )
         conn.commit()
 
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_cust_addr_pit ON dim_customer_addresses (customer_id, valid_from, valid_to);")
-        cur.execute("ANALYZE dim_customers; ANALYZE dim_addresses; ANALYZE dim_customer_addresses; ANALYZE fact_transactions;")
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cust_addr_pit ON dim_customer_addresses (customer_id, valid_from, valid_to);"
+        )
+        cur.execute(
+            "ANALYZE dim_customers; ANALYZE dim_addresses; ANALYZE dim_customer_addresses; ANALYZE fact_transactions;"
+        )
         conn.commit()
 
         full_pit_sql = """
@@ -397,11 +429,14 @@ def benchmark_point_in_time_join():
         r_single_no = run_bench(single_cust_sql)
 
         # Restore index and seed up to 1M transactions
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_cust_addr_pit ON dim_customer_addresses (customer_id, valid_from, valid_to);")
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cust_addr_pit ON dim_customer_addresses (customer_id, valid_from, valid_to);"
+        )
         conn.commit()
 
         print("Seeding transactions 100,001 to 1,000,000...")
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO fact_transactions (transaction_id, account_id, customer_id, txn_type, amount, channel, txn_timestamp)
             SELECT 
                 'TXN_' || LPAD(i::text, 8, '0'),
@@ -412,7 +447,9 @@ def benchmark_point_in_time_join():
                 'UPI',
                 '2020-01-01 00:00:00'::timestamp + (MOD(i * 187, 180000000) || ' seconds')::interval
             FROM generate_series(100001, 1000000) AS i;
-        """, (num_customers, num_customers))
+        """,
+            (num_customers, num_customers),
+        )
         cur.execute("ANALYZE fact_transactions; ANALYZE dim_customer_addresses;")
         conn.commit()
 
@@ -428,7 +465,9 @@ def benchmark_point_in_time_join():
         r_1m_no = run_bench(full_pit_sql)
 
         # Restore index
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_cust_addr_pit ON dim_customer_addresses (customer_id, valid_from, valid_to);")
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cust_addr_pit ON dim_customer_addresses (customer_id, valid_from, valid_to);"
+        )
         cur.execute("ANALYZE dim_customer_addresses;")
         conn.commit()
 
@@ -487,7 +526,9 @@ In these benchmarks, a **"row"** is defined as one address transition record ing
         else:
             speedup = f"**{r['speedup']:.1f}x**"
             notes = r.get("row_by_row_note", "Measured empirical run")
-        md_content += f"| {scale_str} | {rb_time} | {rb_tp} | {sb_time} | {sb_tp} | {speedup} | {notes} |\n"
+        md_content += (
+            f"| {scale_str} | {rb_time} | {rb_tp} | {sb_time} | {sb_tp} | {speedup} | {notes} |\n"
+        )
 
     md_content += """
 ### Investigation: Why Set-Based Throughput Decreases from 100k (~43k rows/s) to 1M (~26k rows/s)
@@ -540,7 +581,9 @@ JOIN dim_addresses a ON ca.address_id = a.address_id;
     sing_w = pit_results["single_cust"]["with_index"]
     sing_no = pit_results["single_cust"]["without_index"]
 
-    sing_speedup = round(sing_no["median_ms"] / sing_w["median_ms"], 1) if sing_w["median_ms"] > 0 else 1.0
+    sing_speedup = (
+        round(sing_no["median_ms"] / sing_w["median_ms"], 1) if sing_w["median_ms"] > 0 else 1.0
+    )
 
     md_content += f"| **Full PIT Join (100k txns)** | **{f100_w['median_ms']:.2f} ms** [{f100_w['min_ms']:.2f} / {f100_w['max_ms']:.2f}] | **{f100_no['median_ms']:.2f} ms** [{f100_no['min_ms']:.2f} / {f100_no['max_ms']:.2f}] | **No difference** (0.97x) | `{f100_w['plan_node']}` (Parallel Hash Join) in both cases |\n"
     md_content += f"| **Full PIT Join (1M txns)** | **{f1m_w['median_ms']:.2f} ms** [{f1m_w['min_ms']:.2f} / {f1m_w['max_ms']:.2f}] | **{f1m_no['median_ms']:.2f} ms** [{f1m_no['min_ms']:.2f} / {f1m_no['max_ms']:.2f}] | **No difference** (0.98x) | `{f1m_w['plan_node']}` (Parallel Hash Join) in both cases |\n"
