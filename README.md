@@ -15,7 +15,7 @@ A banking data engineering pipeline implementing **Slowly Changing Dimensions (S
 In core banking platforms, customer attributes such as physical addresses, branch affiliations, and KYC statuses change frequently.
 
 * **The In-Place Overwrite Problem:** Storing addresses directly on a customer entity and updating records in place (`UPDATE customers SET city = 'Bangalore'`) overwrites historical state.
-* **The Audit Consequence:** When regulatory authorities (e.g., RBI, FinCEN) or compliance investigators audit a transaction that occurred in 2024 while the customer lived in Udupi, a naive database reports that the customer lived in Bangalore. This invalidates historical audit trails and contaminates downstream machine learning features.
+* **The Audit Consequence:** When compliance teams or auditors examine a historical transaction that occurred in 2024 while the customer lived in Udupi, a naive database reports that the customer lived in Bangalore. This invalidates historical audit trails and contaminates downstream machine learning features.
 * **The Chronos Solution:** Decouple entity definitions from temporal relationships using **SCD Type 2** (`valid_from`, `valid_to`, `is_current`). Every demographic shift closes the previous validity window and opens a new active record, preserving an immutable historical ledger.
 
 ---
@@ -128,28 +128,41 @@ All figures below were measured on actual hardware by executing `benchmarks/run_
 ### Benchmark Environment
 - **Host Machine:** Apple Silicon M1 (8 cores), 8GB Unified RAM
 - **Operating System:** macOS Darwin 27.2.0 (arm64)
-- **Database Engine:** PostgreSQL 16 (Alpine in Docker container)
+- **Database Engine:** PostgreSQL 16.15 (Alpine in Docker container)
 - **Python Driver:** psycopg 3 (C binary backend)
+- **PostgreSQL Settings:** `shared_buffers = 128MB`, `work_mem = 4MB`, `maintenance_work_mem = 64MB`
 
 ### 1. SCD2 Ingestion: Set-Based vs Row-by-Row Baseline
 
-| Workload Scale | Row-by-Row Latency | Row-by-Row Throughput | Set-Based Latency | Set-Based Throughput | Speedup Factor |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| **10,000 rows** | 3.07 s | 3,254 rows/s | 0.26 s | 38,057 rows/s | **11.7x** |
-| **100,000 rows** | 33.69 s | 2,968 rows/s | 2.29 s | 43,642 rows/s | **14.7x** |
-| **1,000,000 rows** | 296.10 s | 3,377 rows/s | 38.02 s | 26,300 rows/s | **7.8x** |
+**Definition of a "Row":**  
+In these benchmarks, a "row" is defined as one address transition record ingested through raw CSV staging, validated for intra-batch sequence ordering, evaluated against active warehouse state, and merged into `dim_customer_addresses` (retiring previous historical versions and inserting the new temporal state).
 
-*(Note: 1M row-by-row throughput was projected from an empirical 5,000-row sample on the identical host environment to avoid 2M+ roundtrip socket overhead.)*
+| Workload Scale | Row-by-Row Latency | Row-by-Row Throughput | Set-Based Latency | Set-Based Throughput | Speedup Factor | Status / Notes |
+| :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **10,000 rows** | 3.33 s | 3,006.0 rows/s | 0.2638 s | 37,907.3 rows/s | **12.6x** | Measured empirical run |
+| **100,000 rows** | 33.42 s | 2,992.0 rows/s | 2.2750 s | 43,956.3 rows/s | **14.7x** | Measured empirical run |
+| **1,000,000 rows** | 342.79 s | 2,917.2 rows/s | 38.1331 s | 26,223.9 rows/s | **9.0x** | Measured empirical run (5.71 min) |
 
-### 2. Point-in-Time Join Query Optimization (`EXPLAIN ANALYZE`)
+#### Investigation: Why Set-Based Throughput Decreases from 100k (~44k rows/s) to 1M (~26k rows/s)
+Inspection of PostgreSQL runtime telemetry and database configuration reveals three concrete resource constraints:
+1. **`work_mem` Disk Spilling (Configured: 4 MB):** At 100k rows, intermediate window partitions (`ROW_NUMBER()`, `LEAD()`) and hash joins fit in RAM. At 1M rows (~120–150 MB tuple data), window sorts exceed `work_mem` and spill intermediate batches to temporary disk files.
+2. **Buffer Cache Eviction (`shared_buffers`: 128 MB):** `dim_customer_addresses` maintains 4 B-tree indexes (primary key, foreign key on `address_id`, partial unique index `uq_dim_cust_addr_single_active`, and composite index `idx_cust_addr_pit`). At 1M rows, the combined table and index trees exceed the 128MB buffer pool, causing buffer eviction and random disk I/O.
+3. **WAL Generation and Checkpointing:** Mutating 1M records in an atomic transaction creates heavy WAL activity, triggering background checkpoint syncs during the transaction lifecycle.
 
-Querying 100,000 fact transactions joined to versioned address dimensions:
+### 2. Point-in-Time Join: Full Join vs Single-Customer Lookup (`EXPLAIN ANALYZE`)
 
-| Execution Mode | Execution Time | Planning Time | Query Plan Strategy |
-| :--- | :---: | :---: | :--- |
-| **With Temporal Index (`idx_cust_addr_pit`)** | **0.072 ms** | 0.11 ms | Index Scan / Bitmap Heap Scan bounding intervals |
-| **Without Index (Sequential Scan)** | **1.009 ms** | 0.10 ms | Sequential table scan evaluating timestamp predicates |
-| **Net Query Speedup** | **14.0x faster** | — | Eliminates full table scans on historical records |
+Evaluating query execution time and planner strategy on 100k customers with 4 address versions each (**400,000 rows** in `dim_customer_addresses`) across 5 timed runs after warm-up:
+
+| Query Scope & Scale | With `idx_cust_addr_pit` (Median [Min / Max]) | Without Index (Median [Min / Max]) | Speedup / Impact | Plan Strategy (With vs Without) |
+| :--- | :---: | :---: | :---: | :--- |
+| **Full PIT Join (100k txns)** | **95.31 ms** [91.07 / 145.26] | **89.43 ms** [88.78 / 93.08] | **No difference** (0.97x) | `Gather` (Parallel Hash Join) in both cases |
+| **Full PIT Join (1M txns)** | **494.59 ms** [475.70 / 555.80] | **517.47 ms** [490.85 / 629.40] | **No difference** (0.98x) | `Gather` (Parallel Hash Join) in both cases |
+| **Single-Customer PIT Lookup** | **0.033 ms** [0.028 / 0.040] | **11.432 ms** [11.339 / 11.604] | **346.4x faster** | Index Scan on `idx_cust_addr_pit` vs Seq Scan on 400k rows |
+
+#### Analysis: Why the Temporal Index Does NOT Speed Up Full Joins
+1. **Full-Scan Relational Algebra:** For a full join across ALL transactions and ALL addresses, the query planner must inspect every row. Traversing a B-tree index 100,000+ times would require 100,000+ random I/O index lookups, which is far costlier than a linear scan.
+2. **Parallel Hash Join Dominance:** PostgreSQL's cost-based optimizer intentionally selects a `Gather -> Parallel Hash Join`, building an in-memory hash table of addresses once and scanning transactions across parallel worker threads. Dropping the index does not change this plan because the optimizer never preferred index lookups for full table joins.
+3. **Where the Index Matters (Single-Customer Lookups):** For selective queries filtering on a customer ID (`WHERE t.customer_id = 'C0050000'`), selectivity drops to <0.001%. Here, `idx_cust_addr_pit` enables an immediate, sub-millisecond B-tree index seek (**0.033 ms**). Without the index, PostgreSQL is forced to sequentially scan all 400,000 rows in `dim_customer_addresses` (**11.43 ms**), delivering a measured **346x speedup**.
 
 ---
 
@@ -201,6 +214,17 @@ The test suite covers unit edge cases, data warehouse integrity invariants, and 
 ```bash
 pytest tests/ --cov=src --cov-report=term-missing
 ```
+
+### Test Coverage Results (Measured via pytest-cov)
+* **Overall Repository Coverage:** **62% (400 statements)** across the entire `src/` tree.
+* **Core Pipeline Orchestrator (`src/pipeline.py`):** **93%**
+* **Set-Based SCD2 Engine (`src/transforms/scd2_engine.py`):** **85%**
+* **Bronze Ingestion Module (`src/ingestion/ingest_bronze.py`):** **81%**
+* **Database Connection Layer (`src/db.py`):** **58%**
+* **Warehouse Integrity Checks (`src/quality/data_quality_tests.py`):** **57%**
+* **Synthetic Generator (`src/generator/generate_mock_data.py`):** **32%**
+
+All 16 tests pass deterministically in under 0.5 seconds.
 
 - **Unit Tests (`test_scd2_unit.py`):**
   - Brand new customer initial address insertion (`is_current=TRUE`, `valid_to=NULL`).
