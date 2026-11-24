@@ -45,6 +45,7 @@ def get_system_specs():
 def prepare_benchmark_staging(conn, batch_name: str, num_rows: int):
     """Prepares isolated staging and dimensional seed data for SCD2 benchmarks."""
     with conn.cursor() as cur:
+        cur.execute("TRUNCATE TABLE dim_customer_addresses, dim_addresses, dim_customers CASCADE;")
         cur.execute("DELETE FROM stg_raw_addresses WHERE _source_batch = %s;", (batch_name,))
 
         # 1. Base customers
