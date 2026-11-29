@@ -7,10 +7,6 @@
 
 A batch banking data pipeline for data engineers and audit teams that versions customer address history, joins transactions to the address active at transaction time, and exports audit and geo-mismatch reports.
 
-## Demo
-
-> **TODO:** Add a screenshot or GIF of `python main.py --reset` output and a sample report from `data/gold/` (no live website or demo capture is included in this repository).
-
 ## Key Features
 
 - **Accurate historical transaction audits:** Ties every transaction to the customer address that was active at that exact timestamp, even after later relocations.
