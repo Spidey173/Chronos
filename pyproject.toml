@@ -9,6 +9,7 @@ description = "Omnichannel Retail Data Warehouse & SCD Type 2 Temporal Engine (P
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "pandas>=2.0.0",
     "psycopg[binary]>=3.1.0",
     "python-dotenv>=1.0.0",
 ]
@@ -20,12 +21,23 @@ dev = [
     "ruff>=0.3.0",
 ]
 eda = [
-    "pandas>=2.0",
     "numpy>=1.26",
     "matplotlib>=3.8",
     "seaborn>=0.13",
     "jupyter>=1.0",
+    "nbformat>=5.10",
+    "nbclient>=0.10",
+    "ipykernel>=6.29",
 ]
+
+[project.scripts]
+chronos = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["src*"]
 
 [tool.ruff]
 line-length = 100
@@ -34,4 +46,3 @@ target-version = "py310"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-

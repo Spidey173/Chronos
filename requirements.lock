@@ -1,0 +1,21 @@
+# Cross-platform pinned dependency versions verified on Python 3.14.6
+# Install reproducibly with: pip install -r requirements.lock
+# Uses portable specifiers (e.g., psycopg[binary]) compatible with macOS ARM64, Linux x86_64/ARM64, and Windows x86_64.
+
+# Core runtime dependencies
+pandas==3.1.2
+psycopg[binary]==3.3.9
+python-dotenv==1.2.4
+
+# Development, testing & linting
+pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.6
+
+# Exploratory Data Analysis (EDA) & notebook execution
+ipykernel==7.4.0
+matplotlib==3.11.2
+nbclient==0.11.0
+nbformat==5.11.1
+numpy==2.5.5
+seaborn==0.13.2
