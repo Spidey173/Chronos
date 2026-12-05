@@ -29,7 +29,9 @@ def build_retail_export_query(view_name: str) -> sql.Composed:
     return sql.SQL("SELECT * FROM {};").format(sql.Identifier(view_name))
 
 
-def _load_csv_into_table(cursor, csv_path: str, table_name: str) -> int:
+def _load_csv_into_table(
+    cursor, csv_path: str, table_name: str, batch_col: str | None = None
+) -> int:
     if not os.path.isfile(csv_path):
         return 0
     with open(csv_path, mode="r", encoding="utf-8") as f:
@@ -37,6 +39,15 @@ def _load_csv_into_table(cursor, csv_path: str, table_name: str) -> int:
         rows = list(reader)
     if not rows:
         return 0
+
+    if batch_col and batch_col in rows[0]:
+        batch_values = sorted({r[batch_col] for r in rows if r.get(batch_col)})
+        if batch_values:
+            delete_query = sql.SQL("DELETE FROM {tbl} WHERE {col} = ANY(%s)").format(
+                tbl=sql.Identifier(table_name),
+                col=sql.Identifier(batch_col),
+            )
+            cursor.execute(delete_query, (batch_values,))
 
     cols = list(rows[0].keys())
     query = sql.SQL("INSERT INTO {tbl} ({cols}) VALUES ({vals})").format(
@@ -83,8 +94,12 @@ def run_retail_warehouse_load_and_export(
         for b_name in batch_dirs:
             clean_csv = os.path.join(bronze_dir, b_name, "retail_orders_clean.csv")
             quar_csv = os.path.join(bronze_dir, b_name, "retail_orders_quarantine.csv")
-            loaded_valid += _load_csv_into_table(cur, clean_csv, "fact_retail_orders")
-            loaded_quarantined += _load_csv_into_table(cur, quar_csv, "fact_retail_quarantine")
+            loaded_valid += _load_csv_into_table(
+                cur, clean_csv, "fact_retail_orders", batch_col="source_batch"
+            )
+            loaded_quarantined += _load_csv_into_table(
+                cur, quar_csv, "fact_retail_quarantine", batch_col="assigned_batch"
+            )
 
         conn.commit()
 
