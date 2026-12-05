@@ -1,6 +1,7 @@
 """
 Chronos - Data Quality & Integrity Test Suite
-Automated validation checks ensuring temporal consistency and data reliability.
+Automated validation checks ensuring temporal consistency, data reliability,
+and end-to-end transaction row-count reconciliation.
 PostgreSQL 16 Compatible.
 """
 
@@ -57,7 +58,7 @@ def test_temporal_window_validity(cursor):
 def test_referential_integrity(cursor):
     """TEST 3: Verify fact_transactions has zero orphan foreign keys."""
     query = """
-    SELECT COUNT(*) 
+    SELECT COUNT(*)
     FROM fact_transactions t
     LEFT JOIN dim_customers c ON t.customer_id = c.customer_id
     LEFT JOIN dim_accounts a ON t.account_id = a.account_id
@@ -78,7 +79,7 @@ def test_referential_integrity(cursor):
 def test_fact_completeness(cursor):
     """TEST 4: Check for missing or corrupted transaction values."""
     query = """
-    SELECT COUNT(*) 
+    SELECT COUNT(*)
     FROM fact_transactions
     WHERE amount IS NULL OR amount <= 0 OR txn_timestamp IS NULL;
     """
@@ -91,6 +92,75 @@ def test_fact_completeness(cursor):
         "details": f"{bad_count} records with invalid/null values."
         if not passed
         else "All transaction values positive and non-null.",
+    }
+
+
+def test_transaction_row_count_reconciliation(cursor):
+    """
+    TEST 5: End-to-end transaction row-count reconciliation across Bronze, Silver,
+    Quarantine, and Gold Point-in-Time views.
+
+    Checks:
+    1. staged_count == fact_count + quarantined_count (no unexplained missing/extra rows).
+    2. pit_view_count == fact_count (no silent drops or fan-out in view_point_in_time_transactions).
+    3. pit_duplicate_count == 0 (no duplicate transaction_id rows in Gold PIT view).
+    """
+    cursor.execute("SELECT COUNT(*) FROM stg_raw_transactions;")
+    staged_count = cursor.fetchone()[0]
+
+    cursor.execute("SELECT COUNT(*) FROM fact_transactions;")
+    fact_count = cursor.fetchone()[0]
+
+    cursor.execute("SELECT COUNT(*) FROM fact_transactions_quarantine;")
+    quarantined_count = cursor.fetchone()[0]
+
+    cursor.execute(
+        """
+        SELECT COUNT(*), COUNT(DISTINCT transaction_id)
+        FROM view_point_in_time_transactions;
+        """
+    )
+    pit_view_count, pit_distinct_count = cursor.fetchone()
+    pit_duplicate_count = pit_view_count - pit_distinct_count
+
+    unexplained_diff = staged_count - (fact_count + quarantined_count)
+    pit_diff = fact_count - pit_view_count
+
+    issues = []
+    if unexplained_diff != 0:
+        issues.append(
+            f"Staging-to-Silver mismatch: staged={staged_count}, fact={fact_count}, "
+            f"quarantined={quarantined_count} (unexplained diff={unexplained_diff:+d})"
+        )
+    if pit_diff != 0:
+        issues.append(
+            f"Silver-to-Gold PIT mismatch: fact={fact_count}, pit_view={pit_view_count} "
+            f"(diff={pit_diff:+d})"
+        )
+    if pit_duplicate_count > 0:
+        issues.append(
+            f"Gold PIT view contains {pit_duplicate_count} duplicate transaction_id row(s)"
+        )
+
+    passed = len(issues) == 0
+    details = (
+        f"Reconciled: staged={staged_count}, fact={fact_count}, "
+        f"quarantined={quarantined_count}, gold_pit={pit_view_count} (0 duplicates)."
+        if passed
+        else "; ".join(issues)
+    )
+    return {
+        "name": "Transaction Row-Count Reconciliation",
+        "passed": passed,
+        "details": details,
+        "metrics": {
+            "staged_count": staged_count,
+            "fact_count": fact_count,
+            "quarantined_count": quarantined_count,
+            "pit_view_count": pit_view_count,
+            "pit_duplicate_count": pit_duplicate_count,
+            "unexplained_diff": unexplained_diff,
+        },
     }
 
 
@@ -107,6 +177,7 @@ def run_all_tests():
         test_temporal_window_validity(cursor),
         test_referential_integrity(cursor),
         test_fact_completeness(cursor),
+        test_transaction_row_count_reconciliation(cursor),
     ]
 
     cursor.close()
@@ -114,16 +185,16 @@ def run_all_tests():
 
     all_passed = True
     print("\nTest Results Summary:")
-    print("-" * 75)
+    print("-" * 95)
     for t in tests:
-        status = "[PASS] ✅" if t["passed"] else "[FAIL] ❌"
+        status = "[PASS]" if t["passed"] else "[FAIL]"
         if not t["passed"]:
             all_passed = False
         print(f"  {status} {t['name']:<42} | {t['details']}")
-    print("-" * 75)
+    print("-" * 95)
 
     if all_passed:
-        print("\n  [SUCCESS] All 4 data quality tests passed with 100% score!\n")
+        print(f"\n  [SUCCESS] All {len(tests)} data quality tests passed with 100% score!\n")
     else:
         print("\n  [WARNING] Some data quality tests failed. Investigate above logs.\n")
     return all_passed
