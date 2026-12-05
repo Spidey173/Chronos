@@ -32,7 +32,7 @@ def get_system_specs():
     """Captures empirical host hardware and environment specifications."""
     specs = {
         "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
-        "processor": platform.processor() or "Apple Silicon",
+        "processor": platform.processor() or platform.machine() or "Unknown",
         "python_version": platform.python_version(),
     }
     with get_connection() as conn, conn.cursor() as cur:

@@ -14,7 +14,7 @@ No theoretical or hardcoded numbers are used. Every measured latency and calcula
 | **Python Runtime** | Python 3.14.6 |
 | **Database Engine** | PostgreSQL 16.16 |
 | **PostgreSQL Protocol Driver** | psycopg 3 (C binary backend) |
-| **Benchmark Date** | 2026-12-05 18:19:38 |
+| **Benchmark Date** | 2026-12-05 21:13:18 |
 
 ---
 
@@ -27,11 +27,11 @@ In these benchmarks, a **"row"** is defined as one address transition record ing
 
 | Workload Scale | Row-by-Row Latency (Measured) | Row-by-Row Throughput (Calculated) | Set-Based Latency (Measured) | Set-Based Throughput (Calculated) | Speedup Factor (Calculated) | Status / Notes |
 | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **10,000 rows** | 3.74 s | 2,675.5 rows/s | 0.2163 s | 46,232.8 rows/s | **17.3x** | Measured empirical run |
-| **100,000 rows** | 43.01 s | 2,324.8 rows/s | 3.2461 s | 30,805.8 rows/s | **13.3x** | Measured empirical run |
-| **1,000,000 rows** | 376.21 s | 2,658.1 rows/s | 57.9806 s | 17,247.2 rows/s | — | Projected from a 5,000-row sample (1.88s, 2,658.1 rows/s) |
+| **10,000 rows** | 3.13 s | 3,191.4 rows/s | 0.1973 s | 50,691.6 rows/s | **15.9x** | Measured empirical run |
+| **100,000 rows** | 32.43 s | 3,083.8 rows/s | 2.8917 s | 34,581.1 rows/s | **11.2x** | Measured empirical run |
+| **1,000,000 rows** | 336.33 s | 2,973.3 rows/s | 52.2919 s | 19,123.4 rows/s | — | Projected from a 5,000-row sample (1.68s, 2,973.3 rows/s) |
 
-### Investigation: Why Set-Based Throughput Shifts from 100k (30,805.8 rows/s) to 1M (17,247.2 rows/s, -44.0%)
+### Investigation: Why Set-Based Throughput Shifts from 100k (34,581.1 rows/s) to 1M (19,123.4 rows/s, -44.7%)
 Inspection of PostgreSQL runtime telemetry and database configuration highlights three concrete resource constraints at higher batch sizes:
 
 1. **`work_mem` Disk Spilling:**  
@@ -72,9 +72,9 @@ JOIN dim_addresses a ON ca.address_id = a.address_id;
 
 | Query Scope & Scale | With `idx_cust_addr_pit` (Measured Median [Min / Max]) | Without Index (Measured Median [Min / Max]) | Calculated Speedup / Impact | Plan Strategy (With vs Without) |
 | :--- | :---: | :---: | :---: | :--- |
-| **Full PIT Join (100k txns)** | **100.97 ms** [93.25 / 240.12] | **100.31 ms** [90.51 / 130.41] | No material difference (calculated ratio: 0.99x, -0.7%) | `Gather` vs `Gather` |
-| **Full PIT Join (1M txns)** | **490.23 ms** [482.25 / 512.53] | **497.36 ms** [485.53 / 504.53] | No material difference (calculated ratio: 1.01x, +1.4%) | `Gather` vs `Gather` |
-| **Single-Customer PIT Lookup** | **0.029 ms** [0.027 / 0.040] | **17.649 ms** [14.060 / 20.342] | **608.6x faster** (+99.8% latency reduction) | `Nested Loop` vs `Nested Loop` |
+| **Full PIT Join (100k txns)** | **91.70 ms** [87.91 / 104.41] | **102.31 ms** [98.82 / 139.82] | **1.1x faster** (+10.4% latency reduction) | `Gather` vs `Gather` |
+| **Full PIT Join (1M txns)** | **533.99 ms** [498.67 / 577.89] | **485.76 ms** [480.44 / 505.97] | No material difference (calculated ratio: 0.91x, -9.9%) | `Gather` vs `Gather` |
+| **Single-Customer PIT Lookup** | **0.032 ms** [0.032 / 0.036] | **14.422 ms** [13.109 / 37.265] | **450.7x faster** (+99.8% latency reduction) | `Nested Loop` vs `Nested Loop` |
 
 ### Analysis: Why the Temporal Index Does NOT Speed Up the Full Join
 1. **Full-Scan Selectivity & Relational Algebra:**  
@@ -82,4 +82,4 @@ JOIN dim_addresses a ON ca.address_id = a.address_id;
 2. **Hash Join Dominance:**  
    PostgreSQL's cost-based query optimizer favors a hash-join plan (`Gather` / `Gather` at 1M rows), building a hash table over `dim_customer_addresses` and scanning `fact_transactions` linearly while evaluating the non-equi timestamp predicate as a join filter.
 3. **Where the Index Matters (Single-Customer Audit Lookups):**  
-   When an operational query filters by a single customer (`WHERE t.customer_id = 'C0050000'`), selectivity drops below 0.001%. Here, `idx_cust_addr_pit` enables a measured median latency of **0.029 ms** versus **17.649 ms** without the index — a calculated **608.6x speedup** (+99.8% latency reduction).
+   When an operational query filters by a single customer (`WHERE t.customer_id = 'C0050000'`), selectivity drops below 0.001%. Here, `idx_cust_addr_pit` enables a measured median latency of **0.032 ms** versus **14.422 ms** without the index — a calculated **450.7x speedup** (+99.8% latency reduction).
