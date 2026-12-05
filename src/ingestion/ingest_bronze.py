@@ -1,6 +1,7 @@
 """
 Chronos - Bronze Ingestion Engine
 Loads raw source extracts into staging tables with lineage metadata.
+Uses psycopg.sql.Identifier for safe dynamic SQL identifier composition.
 PostgreSQL 16 Compatible.
 """
 
@@ -9,14 +10,31 @@ import os
 import sys
 from datetime import datetime
 
+from psycopg import sql
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from src.db import get_connection
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BRONZE_DIR = os.path.join(BASE_DIR, "data", "bronze")
+
+
+def build_insert_query(table_name: str, columns: list[str]) -> sql.Composed:
+    """
+    Safely composes a parameterized INSERT statement using psycopg.sql.Identifier
+    for table and column names and psycopg.sql.Placeholder for bound values.
+    """
+    if not table_name or not isinstance(table_name, str):
+        raise ValueError("table_name must be a non-empty string")
+    if not columns:
+        raise ValueError("columns must be a non-empty list")
+    return sql.SQL("INSERT INTO {table} ({cols}) VALUES ({vals})").format(
+        table=sql.Identifier(table_name),
+        cols=sql.SQL(", ").join(sql.Identifier(col) for col in columns),
+        vals=sql.SQL(", ").join(sql.Placeholder() for _ in columns),
+    )
 
 
 def init_staging_tables(cursor):
@@ -96,20 +114,17 @@ def ingest_file(cursor, filepath, table_name, batch_name):
 
     fields = list(rows[0].keys())
     fields_with_meta = fields + ["_source_batch", "_ingested_at"]
-    placeholders = ", ".join(["%s"] * len(fields_with_meta))
-    columns_str = ", ".join(fields_with_meta)
-
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
     data_to_insert = [[row[col] for col in fields] + [batch_name, now_str] for row in rows]
 
-    sql = f"INSERT INTO {table_name} ({columns_str}) VALUES ({placeholders})"
-    cursor.executemany(sql, data_to_insert)
+    query = build_insert_query(table_name, fields_with_meta)
+    cursor.executemany(query, data_to_insert)
     return len(rows)
 
 
-def ingest_batch(batch_name, cursor=None):
-    batch_path = os.path.join(BRONZE_DIR, batch_name)
+def ingest_batch(batch_name, cursor=None, bronze_dir=None):
+    base_dir = bronze_dir or BRONZE_DIR
+    batch_path = os.path.join(base_dir, batch_name)
     if not os.path.exists(batch_path):
         print(f"[ERROR] Batch directory not found: {batch_path}")
         return 0

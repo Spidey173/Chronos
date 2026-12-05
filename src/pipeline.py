@@ -19,9 +19,10 @@ from src.transforms.scd2_engine import run_pipeline
 BRONZE_DIR = os.path.join(BASE_DIR, "data", "bronze")
 
 
-def compute_batch_checksum(batch_name: str) -> str:
+def compute_batch_checksum(batch_name: str, bronze_dir: str | None = None) -> str:
     """Computes a deterministic SHA-256 checksum across all files in a batch folder."""
-    batch_path = os.path.join(BRONZE_DIR, batch_name)
+    base_dir = bronze_dir or BRONZE_DIR
+    batch_path = os.path.join(base_dir, batch_name)
     if not os.path.isdir(batch_path):
         raise FileNotFoundError(f"Batch directory not found: {batch_path}")
 
@@ -37,12 +38,12 @@ def compute_batch_checksum(batch_name: str) -> str:
     return hasher.hexdigest()
 
 
-def process_batch_transactional(batch_name: str) -> dict:
+def process_batch_transactional(batch_name: str, bronze_dir: str | None = None) -> dict:
     """
     Executes ingestion and transformation for a single batch wrapped in an atomic transaction.
     Guarantees idempotency: re-running an already-successful batch with the same checksum is a no-op.
     """
-    checksum = compute_batch_checksum(batch_name)
+    checksum = compute_batch_checksum(batch_name, bronze_dir=bronze_dir)
 
     # 1. Check idempotency state
     with get_connection() as conn, conn.cursor() as cur:
@@ -88,7 +89,7 @@ def process_batch_transactional(batch_name: str) -> dict:
             )
 
             # Ingest Bronze staging
-            records_staged = ingest_batch(batch_name, cursor=cur)
+            records_staged = ingest_batch(batch_name, cursor=cur, bronze_dir=bronze_dir)
 
             # Run Silver transforms & SCD2
             records_transformed = run_pipeline(batch_name, cursor=cur)
