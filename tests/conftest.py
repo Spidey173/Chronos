@@ -34,6 +34,7 @@ def init_test_db():
                 DROP VIEW IF EXISTS view_customer_360_mart CASCADE;
                 DROP VIEW IF EXISTS view_fraud_geo_mismatch_alerts CASCADE;
                 DROP VIEW IF EXISTS view_point_in_time_transactions CASCADE;
+                DROP TABLE IF EXISTS fact_transactions_quarantine CASCADE;
                 DROP TABLE IF EXISTS fact_transactions CASCADE;
                 DROP TABLE IF EXISTS dim_accounts CASCADE;
                 DROP TABLE IF EXISTS dim_customer_addresses CASCADE;

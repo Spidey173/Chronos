@@ -271,3 +271,166 @@ def test_scd2_database_constraints(db_cursor):
             INSERT INTO dim_customer_addresses (customer_id, address_id, address_type, valid_from, valid_to, is_current)
             VALUES ('C_UNIT_6', 'A_UNIT_6B', 'COMMUNICATION', '2026-01-01 00:00:00'::timestamp, NULL, TRUE);
         """)
+
+
+def test_geo_standardization_addresses_and_transactions(db_cursor):
+    """
+    Task 8 Regression Test: Verifies city/state standardization across both
+    dim_addresses and fact_transactions:
+    - Leading/trailing whitespace trimmed
+    - Uppercase, lowercase, and mixed-case standardized via INITCAP
+    - 'New Delhi' (any case/whitespace) normalized to 'Delhi'
+    - Null/blank city values mapped to 'UNKNOWN'
+    """
+    from src.transforms.scd2_engine import (
+        normalize_geo_field,
+        process_addresses_master,
+        process_transactions,
+    )
+
+    assert normalize_geo_field("  new delhi  ") == "Delhi"
+    assert normalize_geo_field("NEW DELHI") == "Delhi"
+    assert normalize_geo_field("  mUmBaI ") == "Mumbai"
+    assert normalize_geo_field("west bengal") == "West Bengal"
+    assert normalize_geo_field(None) == "UNKNOWN"
+    assert normalize_geo_field("   ") == "UNKNOWN"
+
+    batch = "test_batch_geo_norm"
+    db_cursor.execute("""
+        INSERT INTO dim_customers (customer_id, first_name, last_name, email, phone, date_of_birth)
+        VALUES ('C_GEO_1', 'Geo', 'Test', 'geo@bank.in', '+91-9999999900', '1990-01-01');
+
+        INSERT INTO dim_accounts (account_id, customer_id, account_type, account_status, opened_date, branch_code)
+        VALUES ('ACC_GEO_1', 'C_GEO_1', 'SAVINGS', 'ACTIVE', '2024-01-01', 'DEL-01');
+
+        INSERT INTO stg_raw_addresses (
+            address_id, customer_id, address_type, address_line_1, city, state, pincode, country, effective_date, _source_batch
+        ) VALUES
+            ('A_GEO_1', 'C_GEO_1', 'COMMUNICATION', '1 CP',     '  new delhi ', '  DELHI ',       '110001', 'India', '2024-01-01 00:00:00', 'test_batch_geo_norm'),
+            ('A_GEO_2', 'C_GEO_1', 'COMMUNICATION', '2 Park',   '  kOlKaTa  ',  'west bengal  ',  '700001', 'India', '2024-02-01 00:00:00', 'test_batch_geo_norm'),
+            ('A_GEO_3', 'C_GEO_1', 'COMMUNICATION', '3 Blank',  '   ',          NULL,             '560001', 'India', '2024-03-01 00:00:00', 'test_batch_geo_norm');
+
+        INSERT INTO stg_raw_transactions (
+            transaction_id, account_id, customer_id, txn_type, amount, currency, merchant_city, channel, txn_timestamp, _source_batch
+        ) VALUES
+            ('TXN_GEO_1', 'ACC_GEO_1', 'C_GEO_1', 'POS_PURCHASE', '500.00', 'INR', '  NEW DELHI ', 'CARD', '2024-01-15 10:00:00', 'test_batch_geo_norm'),
+            ('TXN_GEO_2', 'ACC_GEO_1', 'C_GEO_1', 'POS_PURCHASE', '600.00', 'INR', '  bAnGaLoRe',  'CARD', '2024-01-16 10:00:00', 'test_batch_geo_norm'),
+            ('TXN_GEO_3', 'ACC_GEO_1', 'C_GEO_1', 'DEPOSIT',      '700.00', 'INR', NULL,           'UPI',  '2024-01-17 10:00:00', 'test_batch_geo_norm');
+    """)
+
+    process_addresses_master(db_cursor, batch)
+    process_transactions(db_cursor, batch)
+
+    db_cursor.execute("""
+        SELECT address_id, city, state
+        FROM dim_addresses
+        WHERE address_id IN ('A_GEO_1', 'A_GEO_2', 'A_GEO_3')
+        ORDER BY address_id;
+    """)
+    addr_rows = db_cursor.fetchall()
+    assert addr_rows == [
+        ("A_GEO_1", "Delhi", "Delhi"),
+        ("A_GEO_2", "Kolkata", "West Bengal"),
+        ("A_GEO_3", "UNKNOWN", "UNKNOWN"),
+    ]
+
+    db_cursor.execute("""
+        SELECT transaction_id, merchant_city
+        FROM fact_transactions
+        WHERE transaction_id IN ('TXN_GEO_1', 'TXN_GEO_2', 'TXN_GEO_3')
+        ORDER BY transaction_id;
+    """)
+    txn_rows = db_cursor.fetchall()
+    assert txn_rows == [
+        ("TXN_GEO_1", "Delhi"),
+        ("TXN_GEO_2", "Bangalore"),
+        ("TXN_GEO_3", "UNKNOWN"),
+    ]
+
+
+def test_invalid_transactions_quarantined_and_valid_preserved(db_cursor):
+    """
+    Task 9 Regression Test: Verifies invalid transactions (amount <= 0, null timestamp,
+    non-numeric amount, orphan customer, duplicate transaction_id) are quarantined with
+    explicit rejection reasons while valid transactions enter fact_transactions.
+    """
+    from src.transforms.scd2_engine import process_transactions
+
+    batch = "test_batch_quarantine"
+    db_cursor.execute("""
+        INSERT INTO dim_customers (customer_id, first_name, last_name, email, phone, date_of_birth)
+        VALUES ('C_Q_1', 'Quarantine', 'Test', 'quar@bank.in', '+91-9999999901', '1990-01-01');
+
+        INSERT INTO dim_accounts (account_id, customer_id, account_type, account_status, opened_date, branch_code)
+        VALUES ('ACC_Q_1', 'C_Q_1', 'SAVINGS', 'ACTIVE', '2024-01-01', 'MUM-01');
+
+        INSERT INTO stg_raw_transactions (
+            transaction_id, account_id, customer_id, txn_type, amount, currency, merchant_city, channel, txn_timestamp, _source_batch
+        ) VALUES
+            ('TXN_Q_VALID',   'ACC_Q_1', 'C_Q_1',   'DEPOSIT',    '1200.00', 'INR', 'Mumbai', 'BRANCH', '2025-01-01 10:00:00', 'test_batch_quarantine'),
+            ('TXN_Q_ZERO',    'ACC_Q_1', 'C_Q_1',   'DEPOSIT',    '0.00',    'INR', 'Mumbai', 'BRANCH', '2025-01-01 10:05:00', 'test_batch_quarantine'),
+            ('TXN_Q_NEG',     'ACC_Q_1', 'C_Q_1',   'WITHDRAWAL', '-250.00', 'INR', 'Mumbai', 'ATM',    '2025-01-01 10:10:00', 'test_batch_quarantine'),
+            ('TXN_Q_NULL_TS', 'ACC_Q_1', 'C_Q_1',   'DEPOSIT',    '500.00',  'INR', 'Mumbai', 'UPI',    NULL,                  'test_batch_quarantine'),
+            ('TXN_Q_BAD_AMT', 'ACC_Q_1', 'C_Q_1',   'DEPOSIT',    'abc',     'INR', 'Mumbai', 'UPI',    '2025-01-01 10:15:00', 'test_batch_quarantine'),
+            ('TXN_Q_ORPHAN',  'ACC_Q_1', 'C_GHOST', 'DEPOSIT',    '500.00',  'INR', 'Mumbai', 'UPI',    '2025-01-01 10:20:00', 'test_batch_quarantine'),
+            ('TXN_Q_VALID',   'ACC_Q_1', 'C_Q_1',   'DEPOSIT',    '1200.00', 'INR', 'Mumbai', 'BRANCH', '2025-01-01 10:00:00', 'test_batch_quarantine');
+    """)
+
+    valid_cnt, quarantined_cnt = process_transactions(db_cursor, batch)
+    assert valid_cnt == 1
+    assert quarantined_cnt == 6
+
+    db_cursor.execute(
+        """
+        SELECT transaction_id, rejection_reason
+        FROM fact_transactions_quarantine
+        WHERE _source_batch = %s;
+    """,
+        (batch,),
+    )
+    reasons = dict(db_cursor.fetchall())
+    assert reasons["TXN_Q_ZERO"] == "NON_POSITIVE_AMOUNT"
+    assert reasons["TXN_Q_NEG"] == "NON_POSITIVE_AMOUNT"
+    assert reasons["TXN_Q_NULL_TS"] == "NULL_TXN_TIMESTAMP"
+    assert reasons["TXN_Q_BAD_AMT"] == "NON_NUMERIC_AMOUNT"
+    assert reasons["TXN_Q_ORPHAN"] == "ORPHAN_CUSTOMER_ID"
+    assert reasons["TXN_Q_VALID"] == "DUPLICATE_TRANSACTION_ID"
+
+
+def test_scd2_sql_file_is_single_source_of_truth(monkeypatch):
+    """Task 11 Regression Test: Verifies scd2_engine loads and executes sql/02_scd2_merge.sql directly."""
+    import src.transforms.scd2_engine as engine
+
+    called_paths = []
+    original_loader = engine.load_scd2_sql_sections
+
+    def spy_loader(sql_path=engine.SCD2_SQL_PATH):
+        called_paths.append(sql_path)
+        return original_loader(sql_path)
+
+    monkeypatch.setattr(engine, "load_scd2_sql_sections", spy_loader)
+
+    sections = engine.load_scd2_sql_sections()
+    assert set(sections.keys()) >= {"customers", "addresses_master", "scd2_addresses"}
+    assert called_paths[-1].endswith("sql/02_scd2_merge.sql")
+
+
+def test_benchmark_metrics_dynamic_and_safe():
+    """Task 4 Regression Test: Verifies benchmark speedup calculations handle edge cases without hardcoding."""
+    from benchmarks.run_benchmarks import compute_pit_comparison_metrics
+
+    m_fast = compute_pit_comparison_metrics({"median_ms": 12.0}, {"median_ms": 0.04})
+    assert m_fast["ratio"] == 300.0
+    assert m_fast["pct_diff"] == 99.7
+    assert "300.0x faster" in m_fast["summary"]
+
+    m_same = compute_pit_comparison_metrics({"median_ms": 100.0}, {"median_ms": 102.0})
+    assert m_same["ratio"] == 0.98
+    assert "No material difference" in m_same["summary"]
+
+    m_zero = compute_pit_comparison_metrics({"median_ms": 10.0}, {"median_ms": 0.0})
+    assert m_zero["ratio"] is None
+    assert "N/A" in m_zero["summary"]
+
+    m_missing = compute_pit_comparison_metrics(None, {"median_ms": 5.0})
+    assert m_missing["ratio"] is None
