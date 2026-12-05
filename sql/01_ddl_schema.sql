@@ -105,3 +105,25 @@ CREATE TABLE IF NOT EXISTS fact_transactions (
 -- Index for transaction filtering by customer and timestamp
 CREATE INDEX IF NOT EXISTS idx_txn_cust_time 
 ON fact_transactions (customer_id, txn_timestamp);
+
+-- 6. TRANSACTION QUARANTINE TABLE (Invalid / Rejected Records Audit Log)
+-- Captures staged transactions that fail Silver-layer validation rules instead of
+-- silently discarding them, preserving identifiers and metadata for reconciliation.
+CREATE TABLE IF NOT EXISTS fact_transactions_quarantine (
+    quarantine_id       BIGSERIAL PRIMARY KEY,
+    transaction_id      VARCHAR(64),
+    account_id          VARCHAR(32),
+    customer_id         VARCHAR(32),
+    txn_type            VARCHAR(32),
+    raw_amount          VARCHAR(32),
+    currency            VARCHAR(16),
+    merchant_city       VARCHAR(64),
+    channel             VARCHAR(32),
+    raw_txn_timestamp   VARCHAR(32),
+    rejection_reason    TEXT NOT NULL,
+    _source_batch       VARCHAR(64) NOT NULL,
+    _quarantined_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_txn_quarantine_batch
+ON fact_transactions_quarantine (_source_batch);
