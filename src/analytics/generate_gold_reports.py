@@ -1,6 +1,7 @@
 """
 Chronos - Gold Layer Report Exporter
 Queries the Gold analytical views and exports CSV business marts into data/gold/.
+Uses psycopg.sql.Identifier for safe dynamic SQL identifier composition.
 PostgreSQL 16 Compatible.
 """
 
@@ -8,21 +9,30 @@ import csv
 import os
 import sys
 
+from psycopg import sql
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from src.db import get_connection
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GOLD_DIR = os.path.join(BASE_DIR, "data", "gold")
+
+
+def build_export_query(view_name: str) -> sql.Composed:
+    """Safely composes a SELECT query for a dynamic view name using psycopg.sql.Identifier."""
+    if not view_name or not isinstance(view_name, str):
+        raise ValueError("view_name must be a non-empty string")
+    return sql.SQL("SELECT * FROM {};").format(sql.Identifier(view_name))
 
 
 def export_view_to_csv(cursor, view_name, output_filename):
     os.makedirs(GOLD_DIR, exist_ok=True)
     out_path = os.path.join(GOLD_DIR, output_filename)
 
-    cursor.execute(f"SELECT * FROM {view_name};")
+    query = build_export_query(view_name)
+    cursor.execute(query)
     rows = cursor.fetchall()
     column_names = [desc[0] for desc in cursor.description]
 
