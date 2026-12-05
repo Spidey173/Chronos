@@ -9,12 +9,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
-COPY pyproject.toml .
+# Copy package metadata and source required by setuptools before installing
+COPY pyproject.toml README.md main.py ./
+COPY src/ ./src/
 RUN pip install --no-cache-dir .
 
-# Copy application files
+# Copy remaining project files (SQL, raw/demo data, docs, tests)
 COPY . .
 
 CMD ["python", "main.py"]
-
