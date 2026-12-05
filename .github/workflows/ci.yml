@@ -57,8 +57,7 @@ jobs:
         run: |
           pytest tests/ --cov=src --cov-report=term-missing
 
-      - name: Smoke test end-to-end pipeline
+      - name: Smoke test end-to-end pipelines
         run: |
           python main.py --reset
-          python src/quality/data_quality_tests.py
-          python src/analytics/generate_gold_reports.py
+          python main.py --reset --demo
