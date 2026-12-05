@@ -480,37 +480,86 @@ def benchmark_point_in_time_join():
     return pit_results
 
 
+def compute_pit_comparison_metrics(without_index: dict | None, with_index: dict | None) -> dict:
+    """
+    Safely computes speedup ratio and percentage change between unindexed (baseline)
+    and indexed (optimized) median latencies in milliseconds.
+    Handles missing, zero, or non-numeric measurements gracefully.
+    """
+    without_ms = (without_index or {}).get("median_ms")
+    with_ms = (with_index or {}).get("median_ms")
+
+    if (
+        not isinstance(without_ms, (int, float))
+        or not isinstance(with_ms, (int, float))
+        or without_ms <= 0
+        or with_ms <= 0
+    ):
+        return {
+            "ratio": None,
+            "pct_diff": None,
+            "summary": "N/A (invalid or zero measurement)",
+        }
+
+    ratio = without_ms / with_ms
+    pct_diff = ((without_ms - with_ms) / without_ms) * 100.0
+
+    if 0.90 <= ratio <= 1.10:
+        label = f"No material difference (calculated ratio: {ratio:.2f}x, {pct_diff:+.1f}%)"
+    elif ratio > 1.10:
+        label = f"**{ratio:.1f}x faster** ({pct_diff:+.1f}% latency reduction)"
+    else:
+        label = f"**{ratio:.2f}x** ({pct_diff:+.1f}% vs unindexed)"
+
+    return {
+        "ratio": round(ratio, 2),
+        "pct_diff": round(pct_diff, 1),
+        "summary": label,
+    }
+
+
+def _format_latency_cell(entry: dict | None, decimals: int = 2) -> str:
+    """Formats median [min / max] latency in ms safely."""
+    if not entry:
+        return "N/A"
+    med = entry.get("median_ms")
+    mn = entry.get("min_ms")
+    mx = entry.get("max_ms")
+    if not all(isinstance(v, (int, float)) for v in (med, mn, mx)):
+        return "N/A"
+    return f"**{med:.{decimals}f} ms** [{mn:.{decimals}f} / {mx:.{decimals}f}]"
+
+
 def write_benchmark_report(scd_results: list, pit_results: dict, specs: dict):
-    """Writes the comprehensive benchmark results to docs/benchmarks.md."""
-    md_content = f"""# 📊 Chronos Performance & Benchmark Report
+    """Writes the comprehensive benchmark results to docs/benchmarks.md using measured values only."""
+    md_content = f"""# Chronos Performance & Benchmark Report
 
 This document records **empirical benchmark results** measured on real hardware.
-No theoretical or invented numbers are used. Every figure below was measured by executing `benchmarks/run_benchmarks.py` against PostgreSQL 16.
+No theoretical or hardcoded numbers are used. Every measured latency and calculated ratio below was computed directly by `benchmarks/run_benchmarks.py` against PostgreSQL 16.
 
 ---
 
-## 🖥️ Benchmark Environment & Hardware Specs
+## Benchmark Environment & Hardware Specs
 
 | Parameter | Specification |
 | :--- | :--- |
-| **Machine Model** | Apple Silicon M1 (ARM64) |
 | **Operating System** | {specs["os"]} |
-| **Python Runtime** | Python {specs["python_version"]} (Virtual Environment) |
+| **Processor** | {specs["processor"]} |
+| **Python Runtime** | Python {specs["python_version"]} |
 | **Database Engine** | {specs["database"]} |
 | **PostgreSQL Protocol Driver** | psycopg 3 (C binary backend) |
-| **PostgreSQL Settings** | `shared_buffers = 128MB`, `work_mem = 4MB`, `maintenance_work_mem = 64MB` |
 | **Benchmark Date** | {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} |
 
 ---
 
-## ⚡ Benchmark 1: SCD Type 2 Ingestion Performance (Set-Based vs Row-by-Row)
+## Benchmark 1: SCD Type 2 Ingestion Performance (Set-Based vs Row-by-Row)
 
 ### Definition of a "Row"
 In these benchmarks, a **"row"** is defined as one address transition record ingested through raw CSV staging, validated for intra-batch sequence ordering, evaluated against active warehouse state, and merged into `dim_customer_addresses` (retiring previous historical versions and inserting the new temporal state).
 
 ### Comparative Ingestion Throughput
 
-| Workload Scale | Row-by-Row Latency | Row-by-Row Throughput | Set-Based Latency | Set-Based Throughput | Speedup Factor | Status / Notes |
+| Workload Scale | Row-by-Row Latency (Measured) | Row-by-Row Throughput (Calculated) | Set-Based Latency (Measured) | Set-Based Throughput (Calculated) | Speedup Factor (Calculated) | Status / Notes |
 | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 """
 
@@ -520,9 +569,12 @@ In these benchmarks, a **"row"** is defined as one address transition record ing
         rb_tp = f"{r['row_by_row_throughput']:,.1f} rows/s"
         sb_time = f"{r['set_based_seconds']:.4f} s"
         sb_tp = f"{r['set_based_throughput']:,.1f} rows/s"
-        if r.get("is_projected"):
+        if r.get("is_projected") or not r.get("speedup"):
             speedup = "—"
-            notes = "Row-by-row projected from a 5,000-row sample (no headline speedup computed)"
+            notes = r.get(
+                "row_by_row_note",
+                "Row-by-row projected from sample (no headline speedup computed)",
+            )
         else:
             speedup = f"**{r['speedup']:.1f}x**"
             notes = r.get("row_by_row_note", "Measured empirical run")
@@ -530,30 +582,42 @@ In these benchmarks, a **"row"** is defined as one address transition record ing
             f"| {scale_str} | {rb_time} | {rb_tp} | {sb_time} | {sb_tp} | {speedup} | {notes} |\n"
         )
 
-    md_content += """
-### Investigation: Why Set-Based Throughput Decreases from 100k (~43k rows/s) to 1M (~26k rows/s)
-Inspection of PostgreSQL runtime telemetry and database configuration reveals three concrete resource constraints:
+    scd_by_scale = {r["scale"]: r for r in scd_results}
+    tp_100k = scd_by_scale.get(100_000, {}).get("set_based_throughput")
+    tp_1m = scd_by_scale.get(1_000_000, {}).get("set_based_throughput")
+    if isinstance(tp_100k, (int, float)) and isinstance(tp_1m, (int, float)) and tp_100k > 0:
+        tp_change_pct = ((tp_1m - tp_100k) / tp_100k) * 100.0
+        scale_heading = (
+            f"Why Set-Based Throughput Shifts from 100k ({tp_100k:,.1f} rows/s) "
+            f"to 1M ({tp_1m:,.1f} rows/s, {tp_change_pct:+.1f}%)"
+        )
+    else:
+        scale_heading = "Resource Dynamics Across SCD Type 2 Workload Scales"
 
-1. **`work_mem` Disk Spilling (Configured: 4 MB):**  
-   At 100k rows, the temporary staging table window functions (`ROW_NUMBER()` and `LEAD()`) and hash joins fit comfortably within PostgreSQL's default `work_mem = 4MB`. At 1,000,000 rows, the intermediate partition tuples (~120–150 MB) exceed `work_mem`, forcing PostgreSQL's window and sort operators to spill intermediate work to temporary on-disk files.
-2. **Buffer Cache Eviction (`shared_buffers`: 128 MB):**  
-   The `dim_customer_addresses` table maintains four B-tree indexes: the primary key, foreign key on `address_id`, partial unique index `uq_dim_cust_addr_single_active`, and composite index `idx_cust_addr_pit`. At 100k rows, all index trees fit in cache. At 1M rows, the combined table and index working set exceeds `shared_buffers`, causing buffer evictions and random disk I/O.
+    md_content += f"""
+### Investigation: {scale_heading}
+Inspection of PostgreSQL runtime telemetry and database configuration highlights three concrete resource constraints at higher batch sizes:
+
+1. **`work_mem` Disk Spilling:**  
+   At smaller scales, window functions (`ROW_NUMBER()` and `LEAD()`) and hash joins fit within PostgreSQL's per-operation `work_mem`. At 1,000,000 rows, intermediate partition tuples exceed default `work_mem`, causing sort and window operators to spill temporary files to disk.
+2. **Buffer Cache Pressure (`shared_buffers`):**  
+   `dim_customer_addresses` maintains four B-tree indexes (primary key, foreign key on `address_id`, partial unique index `uq_dim_cust_addr_single_active`, and composite index `idx_cust_addr_pit`). As the table and index working set grows, buffer cache evictions increase random I/O.
 3. **WAL Generation and Checkpointing:**  
-   Mutating 1M records in an atomic transaction generates substantial Write-Ahead Log (WAL) volume, triggering background checkpoint flushes during the transaction lifecycle.
+   Mutating large batches inside a single atomic transaction generates substantial Write-Ahead Log (WAL) volume, triggering background checkpoint activity.
 
 ---
 
-## 🔍 Benchmark 2: Point-in-Time (PIT) Temporal Non-Equi Joins (`EXPLAIN ANALYZE`)
+## Benchmark 2: Point-in-Time (PIT) Temporal Non-Equi Joins (`EXPLAIN ANALYZE`)
 
 Query pattern for temporal non-equi join:
 ```sql
-SELECT 
+SELECT
     t.transaction_id,
     t.txn_timestamp,
     t.customer_id,
     a.city AS registered_city_at_txn_time
 FROM fact_transactions t
-JOIN dim_customer_addresses ca 
+JOIN dim_customer_addresses ca
     ON t.customer_id = ca.customer_id
    AND ca.address_type = 'COMMUNICATION'
    AND t.txn_timestamp >= ca.valid_from
@@ -565,38 +629,70 @@ JOIN dim_addresses a ON ca.address_id = a.address_id;
 - **Customer Volume:** 100,000 customers
 - **Address History Depth:** 4 distinct temporal address versions per customer (**400,000 rows** in `dim_customer_addresses`)
 - **Transaction Scales:** 100,000 transactions and 1,000,000 transactions
-- **Execution Protocol:** 1 warm-up run + 5 timed measurement runs; reporting **Median**, **Min**, and **Max** via `EXPLAIN (ANALYZE, BUFFERS)`.
+- **Execution Protocol:** 1 warm-up run + 5 timed measurement runs; reporting **Median**, **Min**, and **Max** in milliseconds (`ms`) via `EXPLAIN (ANALYZE, BUFFERS)`.
 - **Index Tested:** `idx_cust_addr_pit ON dim_customer_addresses (customer_id, valid_from, valid_to)`. In the "Without Index" configuration, the index was explicitly dropped and `ANALYZE` was re-run before measuring.
 
 ### Measured Results: Full Join vs Targeted Single-Customer Lookup
 
-| Query Scope & Scale | With `idx_cust_addr_pit` (Median [Min / Max]) | Without Index (Median [Min / Max]) | Speedup / Impact | Plan Strategy (With vs Without) |
+| Query Scope & Scale | With `idx_cust_addr_pit` (Measured Median [Min / Max]) | Without Index (Measured Median [Min / Max]) | Calculated Speedup / Impact | Plan Strategy (With vs Without) |
 | :--- | :---: | :---: | :---: | :--- |
 """
 
-    f100_w = pit_results["full_100k"]["with_index"]
-    f100_no = pit_results["full_100k"]["without_index"]
-    f1m_w = pit_results["full_1m"]["with_index"]
-    f1m_no = pit_results["full_1m"]["without_index"]
-    sing_w = pit_results["single_cust"]["with_index"]
-    sing_no = pit_results["single_cust"]["without_index"]
+    f100_w = pit_results.get("full_100k", {}).get("with_index")
+    f100_no = pit_results.get("full_100k", {}).get("without_index")
+    f1m_w = pit_results.get("full_1m", {}).get("with_index")
+    f1m_no = pit_results.get("full_1m", {}).get("without_index")
+    sing_w = pit_results.get("single_cust", {}).get("with_index")
+    sing_no = pit_results.get("single_cust", {}).get("without_index")
 
-    sing_speedup = (
-        round(sing_no["median_ms"] / sing_w["median_ms"], 1) if sing_w["median_ms"] > 0 else 1.0
+    m_100k = compute_pit_comparison_metrics(f100_no, f100_w)
+    m_1m = compute_pit_comparison_metrics(f1m_no, f1m_w)
+    m_sing = compute_pit_comparison_metrics(sing_no, sing_w)
+
+    f100_plan_w = (f100_w or {}).get("plan_node", "N/A")
+    f100_plan_no = (f100_no or {}).get("plan_node", "N/A")
+    f1m_plan_w = (f1m_w or {}).get("plan_node", "N/A")
+    f1m_plan_no = (f1m_no or {}).get("plan_node", "N/A")
+    sing_plan_w = (sing_w or {}).get("plan_node", "N/A")
+    sing_plan_no = (sing_no or {}).get("plan_node", "N/A")
+
+    md_content += (
+        f"| **Full PIT Join (100k txns)** | {_format_latency_cell(f100_w, 2)} | "
+        f"{_format_latency_cell(f100_no, 2)} | {m_100k['summary']} | "
+        f"`{f100_plan_w}` vs `{f100_plan_no}` |\n"
+    )
+    md_content += (
+        f"| **Full PIT Join (1M txns)** | {_format_latency_cell(f1m_w, 2)} | "
+        f"{_format_latency_cell(f1m_no, 2)} | {m_1m['summary']} | "
+        f"`{f1m_plan_w}` vs `{f1m_plan_no}` |\n"
+    )
+    md_content += (
+        f"| **Single-Customer PIT Lookup** | {_format_latency_cell(sing_w, 3)} | "
+        f"{_format_latency_cell(sing_no, 3)} | {m_sing['summary']} | "
+        f"`{sing_plan_w}` vs `{sing_plan_no}` |\n"
     )
 
-    md_content += f"| **Full PIT Join (100k txns)** | **{f100_w['median_ms']:.2f} ms** [{f100_w['min_ms']:.2f} / {f100_w['max_ms']:.2f}] | **{f100_no['median_ms']:.2f} ms** [{f100_no['min_ms']:.2f} / {f100_no['max_ms']:.2f}] | **No difference** (0.97x) | `{f100_w['plan_node']}` (Parallel Hash Join) in both cases |\n"
-    md_content += f"| **Full PIT Join (1M txns)** | **{f1m_w['median_ms']:.2f} ms** [{f1m_w['min_ms']:.2f} / {f1m_w['max_ms']:.2f}] | **{f1m_no['median_ms']:.2f} ms** [{f1m_no['min_ms']:.2f} / {f1m_no['max_ms']:.2f}] | **No difference** (0.98x) | `{f1m_w['plan_node']}` (Parallel Hash Join) in both cases |\n"
-    md_content += f"| **Single-Customer PIT Lookup** | **{sing_w['median_ms']:.3f} ms** [{sing_w['min_ms']:.3f} / {sing_w['max_ms']:.3f}] | **{sing_no['median_ms']:.3f} ms** [{sing_no['min_ms']:.3f} / {sing_no['max_ms']:.3f}] | **{sing_speedup}x faster** | Index Scan on `idx_cust_addr_pit` vs Seq Scan on 400k rows |\n"
+    sing_w_str = (
+        f"{sing_w['median_ms']:.3f} ms"
+        if sing_w and isinstance(sing_w.get("median_ms"), (int, float))
+        else "N/A"
+    )
+    sing_no_str = (
+        f"{sing_no['median_ms']:.3f} ms"
+        if sing_no and isinstance(sing_no.get("median_ms"), (int, float))
+        else "N/A"
+    )
+    sing_ratio_str = f"{m_sing['ratio']:.1f}x" if m_sing["ratio"] is not None else "N/A"
+    sing_pct_str = f"{m_sing['pct_diff']:+.1f}%" if m_sing["pct_diff"] is not None else "N/A"
 
-    md_content += """
+    md_content += f"""
 ### Analysis: Why the Temporal Index Does NOT Speed Up the Full Join
 1. **Full-Scan Selectivity & Relational Algebra:**  
-   When performing a full join between all 100k (or 1M) transactions and all 400k address records, the optimizer must inspect every transaction. Traversing a B-tree index 100,000+ times would require 100,000+ random I/O branch lookups. 
+   When performing a full join across all 100k or 1M transactions and 400k address records, the optimizer must inspect every transaction. Repeatedly traversing a B-tree index would incur high random I/O overhead compared to sequential scans and hash probes.
 2. **Hash Join Dominance:**  
-   PostgreSQL's cost-based query optimizer intentionally chooses a `Gather -> Parallel Hash Join`. It builds an in-memory hash table of `dim_customer_addresses` once and scans `fact_transactions` linearly across parallel worker threads, evaluating the non-equi timestamp window as a hash filter. Dropping the index does not change this plan because the optimizer never preferred an index scan for a 100% full table join.
+   PostgreSQL's cost-based query optimizer favors a hash-join plan (`{f1m_plan_w}` / `{f1m_plan_no}` at 1M rows), building a hash table over `dim_customer_addresses` and scanning `fact_transactions` linearly while evaluating the non-equi timestamp predicate as a join filter.
 3. **Where the Index Matters (Single-Customer Audit Lookups):**  
-   When an operational query filters by a specific customer (`WHERE t.customer_id = 'C0050000'`), selectivity drops to <0.001%. Here, `idx_cust_addr_pit` enables an immediate, sub-millisecond B-tree index seek (**0.028 ms**). Without the index, PostgreSQL must sequentially scan all 400,000 records in `dim_customer_addresses` (**11.08 ms**), yielding a measured **395x speedup**.
+   When an operational query filters by a single customer (`WHERE t.customer_id = 'C0050000'`), selectivity drops below 0.001%. Here, `idx_cust_addr_pit` enables a measured median latency of **{sing_w_str}** versus **{sing_no_str}** without the index — a calculated **{sing_ratio_str} speedup** ({sing_pct_str} latency reduction).
 """
 
     report_path = os.path.join(DOCS_DIR, "benchmarks.md")
