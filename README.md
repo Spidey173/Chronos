@@ -23,11 +23,24 @@ Python 3.10+ · PostgreSQL 16 · psycopg 3 · pandas · NumPy · matplotlib · s
 ```bash
 git clone https://github.com/Spidey173/Chronos.git && cd Chronos
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,eda]"
+pip install -e ".[dev,eda]"          # or: pip install -r requirements.lock
 cp .env.example .env
 docker compose up -d db
 python main.py --reset
 ```
+
+**Windows (PowerShell) — after cloning into `Chronos`:**
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev,eda]"          # or: pip install -r requirements.lock
+Copy-Item .env.example .env
+docker compose up -d db
+python main.py --reset
+```
+
+> Requires **Python 3.10+** (`.python-version` tracks `3.14.6`) and **Docker Desktop** (for PostgreSQL 16).
 
 | Variable | Description | Default (`.env.example`) |
 | --- | --- | --- |
