@@ -52,3 +52,10 @@ scratch/
 .coverage.*
 .pytest_cache/
 htmlcov/
+
+# Generated Bronze feeds (reproducible from data/raw/shop_sales_dirty_dataset.csv or generator)
+data/bronze/synthetic/
+data/bronze/shop_sales/
+
+# Generated Gold CSV exports (keep directory placeholder)
+data/gold/*.csv

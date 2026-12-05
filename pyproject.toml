@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "chronos"
 version = "0.2.0"
-description = "SCD Type 2 Banking Data Platform"
+description = "Omnichannel Retail Data Warehouse & SCD Type 2 Temporal Engine (PostgreSQL 16)"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -18,6 +18,13 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4.0.0",
     "ruff>=0.3.0",
+]
+eda = [
+    "pandas>=2.0",
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+    "seaborn>=0.13",
+    "jupyter>=1.0",
 ]
 
 [tool.ruff]
