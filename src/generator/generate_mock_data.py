@@ -450,7 +450,13 @@ def generate_synthetic_workload(
         dob = (
             f"{random.randint(1965, 2003)}-{random.randint(1, 12):02d}-{random.randint(1, 28):02d}"
         )
-        kyc = "VERIFIED" if random.random() > 0.15 else "PENDING"
+        kyc_roll = random.random()
+        if kyc_roll < 0.78:
+            kyc = "VERIFIED"
+        elif kyc_roll < 0.94:
+            kyc = "PENDING"
+        else:
+            kyc = "REJECTED"
         ts_str = start_date.strftime("%Y-%m-%d %H:%M:%S")
 
         base_customers.append(
@@ -488,19 +494,46 @@ def generate_synthetic_workload(
             }
         )
 
-        # Account creation
-        acc_id = f"ACC{i:06d}"
+        # Primary account + realistic multi-account customers (~35% hold 2 accounts, ~8% hold 3)
+        acc_id = f"ACC{i:06d}_1"
         account_ids.append((acc_id, c_id))
         base_accounts.append(
             {
                 "account_id": acc_id,
                 "customer_id": c_id,
-                "account_type": "SAVINGS" if i % 3 != 0 else "CURRENT",
+                "account_type": "SAVINGS" if i % 4 != 0 else "CURRENT",
                 "account_status": "ACTIVE",
                 "opened_date": start_date.strftime("%Y-%m-%d"),
                 "branch_code": f"{addr['city'][:3].upper()}-BR01",
             }
         )
+        extra_roll = random.random()
+        if extra_roll < 0.35:
+            acc_id_2 = f"ACC{i:06d}_2"
+            account_ids.append((acc_id_2, c_id))
+            base_accounts.append(
+                {
+                    "account_id": acc_id_2,
+                    "customer_id": c_id,
+                    "account_type": "CURRENT" if i % 4 != 0 else "FIXED_DEPOSIT",
+                    "account_status": "ACTIVE",
+                    "opened_date": start_date.strftime("%Y-%m-%d"),
+                    "branch_code": f"{addr['city'][:3].upper()}-BR02",
+                }
+            )
+        if extra_roll < 0.08:
+            acc_id_3 = f"ACC{i:06d}_3"
+            account_ids.append((acc_id_3, c_id))
+            base_accounts.append(
+                {
+                    "account_id": acc_id_3,
+                    "customer_id": c_id,
+                    "account_type": "FIXED_DEPOSIT",
+                    "account_status": "ACTIVE",
+                    "opened_date": start_date.strftime("%Y-%m-%d"),
+                    "branch_code": f"{addr['city'][:3].upper()}-BR03",
+                }
+            )
 
     write_csv(
         os.path.join(batch_0_dir, "raw_customers.csv"),
@@ -544,6 +577,69 @@ def generate_synthetic_workload(
         base_accounts,
     )
 
+    def _sample_transaction(window_start: datetime, txn_num: int) -> dict:
+        acc_id, c_id = random.choice(account_ids)
+        c_info = customer_state[c_id]
+
+        # Realistic banking transaction type and channel pairings
+        type_roll = random.random()
+        if type_roll < 0.28:
+            ttype = "DEPOSIT"
+            chan = random.choices(["BRANCH", "UPI", "NET_BANKING"], weights=[0.45, 0.35, 0.20])[0]
+            amt = random.uniform(2500.0, 95000.0)
+        elif type_roll < 0.52:
+            ttype = "WITHDRAWAL"
+            chan = random.choices(["ATM", "BRANCH"], weights=[0.82, 0.18])[0]
+            amt = random.uniform(500.0, 35000.0)
+        elif type_roll < 0.80:
+            ttype = "POS_PURCHASE"
+            chan = random.choices(["CARD", "UPI"], weights=[0.62, 0.38])[0]
+            amt = random.uniform(150.0, 22000.0)
+        else:
+            ttype = "TRANSFER"
+            chan = random.choices(["NET_BANKING", "UPI", "CARD"], weights=[0.50, 0.42, 0.08])[0]
+            amt = random.uniform(1000.0, 60000.0)
+
+        # Realistic hour-of-day distribution (higher anomaly rate late at night for ATM/POS CARD)
+        day_offset = random.randint(0, batch_interval_days - 1)
+        if chan == "ATM" or (ttype == "POS_PURCHASE" and chan == "CARD"):
+            is_suspicious = random.random() < 0.065
+        else:
+            is_suspicious = random.random() < 0.03
+
+        if is_suspicious:
+            other_cities = [c[0] for c in CITIES if c[0] != c_info["city"]]
+            txn_city = random.choice(other_cities)
+            hour = random.choices(
+                list(range(24)),
+                weights=[6, 6, 7, 7, 5, 3, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 5, 6, 7, 7],
+            )[0]
+            amt *= random.uniform(1.1, 1.8)
+        else:
+            txn_city = c_info["city"]
+            hour = random.choices(
+                list(range(24)),
+                weights=[1, 1, 1, 1, 1, 1, 2, 3, 5, 7, 8, 8, 8, 7, 7, 7, 7, 8, 8, 7, 6, 4, 3, 2],
+            )[0]
+
+        ts = window_start + timedelta(
+            days=day_offset,
+            hours=hour,
+            minutes=random.randint(0, 59),
+            seconds=random.randint(0, 59),
+        )
+        return {
+            "transaction_id": f"TXN_{txn_num:08d}",
+            "account_id": acc_id,
+            "customer_id": c_id,
+            "txn_type": ttype,
+            "amount": f"{amt:.2f}",
+            "currency": "INR",
+            "merchant_city": txn_city,
+            "channel": chan,
+            "txn_timestamp": ts.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
     # Distribute transactions across batches
     txns_per_batch = num_transactions // num_batches
     txn_id_counter = 1
@@ -551,28 +647,7 @@ def generate_synthetic_workload(
     # Base batch transactions
     base_txns = []
     for _ in range(txns_per_batch):
-        acc_id, c_id = random.choice(account_ids)
-        c_info = customer_state[c_id]
-        # 95% legitimate city, 5% geo-mismatch for anomaly detection
-        txn_city = c_info["city"] if random.random() > 0.05 else random.choice(CITIES)[0]
-        ttype = random.choice(TXN_TYPES)
-        amt = f"{random.uniform(100.0, 50000.0):.2f}"
-        chan = random.choice(CHANNELS)
-        ts = start_date + timedelta(seconds=random.randint(0, batch_interval_days * 86400))
-
-        base_txns.append(
-            {
-                "transaction_id": f"TXN_{txn_id_counter:08d}",
-                "account_id": acc_id,
-                "customer_id": c_id,
-                "txn_type": ttype,
-                "amount": amt,
-                "currency": "INR",
-                "merchant_city": txn_city,
-                "channel": chan,
-                "txn_timestamp": ts.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-        )
+        base_txns.append(_sample_transaction(start_date, txn_id_counter))
         txn_id_counter += 1
 
     write_csv(
@@ -598,14 +673,17 @@ def generate_synthetic_workload(
         b_dir = os.path.join(target_base, b_name)
         ensure_dir(b_dir)
 
-        # Subset of customers relocate
+        # Subset of customers relocate to a DIFFERENT city
         num_relocating = int(num_customers * relocation_rate)
         relocating_cids = random.sample(list(customer_state.keys()), num_relocating)
 
         b_addresses = []
         for c_id in relocating_cids:
             new_addr = random.choice(address_catalog)
-            while new_addr["address_id"] == customer_state[c_id]["comm_addr_id"]:
+            while (
+                new_addr["address_id"] == customer_state[c_id]["comm_addr_id"]
+                or new_addr["city"] == customer_state[c_id]["city"]
+            ):
                 new_addr = random.choice(address_catalog)
 
             customer_state[c_id]["comm_addr_id"] = new_addr["address_id"]
@@ -644,27 +722,7 @@ def generate_synthetic_workload(
         # Incremental transactions
         b_txns = []
         for _ in range(txns_per_batch):
-            acc_id, c_id = random.choice(account_ids)
-            c_info = customer_state[c_id]
-            txn_city = c_info["city"] if random.random() > 0.05 else random.choice(CITIES)[0]
-            ttype = random.choice(TXN_TYPES)
-            amt = f"{random.uniform(100.0, 50000.0):.2f}"
-            chan = random.choice(CHANNELS)
-            ts = cur_batch_date + timedelta(seconds=random.randint(0, batch_interval_days * 86400))
-
-            b_txns.append(
-                {
-                    "transaction_id": f"TXN_{txn_id_counter:08d}",
-                    "account_id": acc_id,
-                    "customer_id": c_id,
-                    "txn_type": ttype,
-                    "amount": amt,
-                    "currency": "INR",
-                    "merchant_city": txn_city,
-                    "channel": chan,
-                    "txn_timestamp": ts.strftime("%Y-%m-%d %H:%M:%S"),
-                }
-            )
+            b_txns.append(_sample_transaction(cur_batch_date, txn_id_counter))
             txn_id_counter += 1
 
         write_csv(
