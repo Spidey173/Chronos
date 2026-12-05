@@ -33,6 +33,7 @@ def step_0_init_database(clean_start=False):
         DROP VIEW IF EXISTS view_customer_360_mart CASCADE;
         DROP VIEW IF EXISTS view_fraud_geo_mismatch_alerts CASCADE;
         DROP VIEW IF EXISTS view_point_in_time_transactions CASCADE;
+        DROP TABLE IF EXISTS fact_transactions_quarantine CASCADE;
         DROP TABLE IF EXISTS fact_transactions CASCADE;
         DROP TABLE IF EXISTS dim_accounts CASCADE;
         DROP TABLE IF EXISTS dim_customer_addresses CASCADE;
@@ -66,9 +67,9 @@ def step_1_generate_mock_data():
     generate_batch_2()
 
 
-def step_2_ingest_and_transform_batch(batch_name):
+def step_2_ingest_and_transform_batch(batch_name, bronze_dir=None):
     print_header(f"Processing Batch: {batch_name}")
-    return process_batch_transactional(batch_name)
+    return process_batch_transactional(batch_name, bronze_dir=bronze_dir)
 
 
 def step_3_apply_gold_views():
@@ -105,32 +106,91 @@ def main():
     parser.add_argument(
         "--reset", action="store_true", help="Drop and recreate database schema before running"
     )
+    parser.add_argument(
+        "--source-csv",
+        type=str,
+        default=os.path.join(BASE_DIR, "data", "raw", "shop_sales_dirty_dataset.csv"),
+        help="Path to raw dirty CSV file to ingest into Bronze batches (default: data/raw/shop_sales_dirty_dataset.csv)",
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run the legacy 2-batch demo fixture instead of the primary CSV dataset",
+    )
+    parser.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="Run pipeline on a generated synthetic workload instead of the primary CSV dataset",
+    )
+    parser.add_argument(
+        "--customers", type=int, default=5_000, help="Synthetic customer count (with --synthetic)"
+    )
+    parser.add_argument(
+        "--transactions",
+        type=int,
+        default=50_000,
+        help="Synthetic transaction count (with --synthetic)",
+    )
+    parser.add_argument(
+        "--batches", type=int, default=5, help="Synthetic batch count (with --synthetic)"
+    )
+    parser.add_argument(
+        "--seed", type=int, default=42, help="Random seed for synthetic workload generation"
+    )
     args = parser.parse_args()
 
     print("\n" + "#" * 70)
     print("   CHRONOS - END-TO-END DATA PIPELINE EXECUTION")
     print("#" * 70)
 
-    # 1. Initialize DDL (safe, non-destructive by default)
-    step_0_init_database(clean_start=args.reset)
+    if args.demo:
+        step_0_init_database(clean_start=args.reset)
+        step_1_generate_mock_data()
+        step_2_ingest_and_transform_batch("batch_2024_01_01")
+        step_2_ingest_and_transform_batch("batch_2026_05_11")
+        step_3_apply_gold_views()
+        step_4_export_gold_reports()
+        tests_passed = step_5_run_quality_checks()
+    elif args.synthetic:
+        from src.generator.generate_mock_data import generate_synthetic_workload
 
-    # 2. Generate simulated banking feeds
-    step_1_generate_mock_data()
+        step_0_init_database(clean_start=args.reset)
+        synthetic_dir = os.path.join(BASE_DIR, "data", "bronze", "synthetic")
+        generate_synthetic_workload(
+            num_customers=args.customers,
+            num_transactions=args.transactions,
+            num_batches=args.batches,
+            output_dir=synthetic_dir,
+            seed=args.seed,
+        )
+        batch_dirs = sorted(
+            d
+            for d in os.listdir(synthetic_dir)
+            if os.path.isdir(os.path.join(synthetic_dir, d)) and d.startswith("batch_")
+        )
+        for batch_name in batch_dirs:
+            step_2_ingest_and_transform_batch(batch_name, bronze_dir=synthetic_dir)
+        step_3_apply_gold_views()
+        step_4_export_gold_reports()
+        tests_passed = step_5_run_quality_checks()
+    else:
+        from src.analytics.retail_warehouse_pipeline import run_retail_warehouse_load_and_export
+        from src.ingestion.prepare_shop_sales_batches import (
+            DEFAULT_OUT_DIR,
+            process_retail_dataset,
+        )
 
-    # 3. Process Batch 1 (2024-01-01 Baseline) - Idempotent
-    step_2_ingest_and_transform_batch("batch_2024_01_01")
+        print_header("Step 1: Cleaning, Validating & Batching Retail Source CSV")
+        metrics = process_retail_dataset(source_csv=args.source_csv, output_dir=DEFAULT_OUT_DIR)
 
-    # 4. Process Batch 2 (2026-05-11 Relocation & State Change) - Idempotent
-    step_2_ingest_and_transform_batch("batch_2026_05_11")
-
-    # 5. Build Gold Layer Views
-    step_3_apply_gold_views()
-
-    # 6. Export Reports
-    step_4_export_gold_reports()
-
-    # 7. Run Data Quality Suite
-    tests_passed = step_5_run_quality_checks()
+        print_header("Step 2: Loading Retail Warehouse & Exporting Privacy-Conscious Gold Marts")
+        wh_res = run_retail_warehouse_load_and_export(
+            bronze_dir=DEFAULT_OUT_DIR, clean_start=args.reset
+        )
+        tests_passed = (
+            wh_res["loaded_valid"] == metrics["valid_total"]
+            and wh_res["loaded_quarantined"] == metrics["quarantined_total"]
+        )
 
     print("\n" + "#" * 70)
     if tests_passed:
